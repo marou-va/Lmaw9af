@@ -44,5 +44,9 @@ export class StorageService {
     const expiresAt = Date.now() + expiresInMinutes * 60 * 1000;
     return `/api/v1/storage/private/cin/${filename}?expires=${expiresAt}`;
   }
+
+  static privateCinPath(filename: string): string {
+    return path.join(this.cinPrivateDir, path.basename(filename));
+  }
 }
 

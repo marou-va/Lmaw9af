@@ -5,6 +5,7 @@ import { AuthService } from '../services/auth.service';
 import { GeoService, CASABLANCA_DISTRICTS } from '../services/geo.service';
 import { KafkaService } from '../services/kafka.service';
 import { StorageService } from '../services/storage.service';
+import multer from 'multer';
 import { 
   ServiceRequest, 
   Quote, 
@@ -19,10 +20,85 @@ import {
 export const apiRouter = Router();
 const db = DatabaseService.getInstance();
 const kafka = KafkaService.getInstance();
+const mediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024 },
+});
+
+apiRouter.post('/media/upload', authMiddleware, mediaUpload.single('file'), (req: AuthenticatedRequest, res: Response) => {
+  const file = req.file;
+  if (!file) return res.status(400).json({ error: 'Fichier manquant.' });
+  const purpose = String(req.body.purpose || 'request');
+  const allowedTypes = purpose === 'verification'
+    ? ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+    : ['image/jpeg', 'image/png', 'image/webp', 'audio/mp4', 'audio/m4a', 'audio/aac', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'];
+  if (!allowedTypes.includes(file.mimetype)) {
+    return res.status(415).json({ error: 'Format de fichier non pris en charge.' });
+  }
+  if (purpose === 'verification' && req.user!.role !== 'PROVIDER') {
+    return res.status(403).json({ error: 'Réservé aux comptes artisans.' });
+  }
+  const saved = StorageService.saveFile(file.buffer, file.originalname, purpose === 'verification');
+  res.status(201).json({ url: saved.fileUrl, filename: saved.filename, mimeType: file.mimetype });
+});
+
+apiRouter.get('/storage/private/cin/:filename', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const filename = String(req.params.filename);
+  const profile = db.findProviderByUserId(user.id);
+  const ownsDocument = [profile?.cinRectoUrl, profile?.cinVersoUrl]
+    .some(url => url?.endsWith(`/${filename}`));
+  if (user.role !== 'ADMIN' && !ownsDocument) {
+    return res.status(403).json({ error: 'Accès au justificatif refusé.' });
+  }
+  const filePath = StorageService.privateCinPath(filename);
+  res.sendFile(filePath, error => {
+    if (error && !res.headersSent) res.status(404).json({ error: 'Justificatif introuvable.' });
+  });
+});
 
 // -----------------------------------------------------------------------------
-// 1. AUTH & PROFIL (Google Auth & Single Role)
+// 1. AUTH & PROFIL (Inscription / Connexion Sécurisée & Google Auth)
 // -----------------------------------------------------------------------------
+apiRouter.post('/auth/register', async (req, res) => {
+  try {
+    const { email, password, fullName, phone, chosenRole, casablancaDistrict, trades } = req.body;
+    if (!email || !password || !fullName || !phone) {
+      return res.status(400).json({ error: 'Email, mot de passe, nom complet et téléphone sont obligatoires.' });
+    }
+    if (String(password).length < 6) {
+      return res.status(400).json({ error: 'Le mot de passe doit contenir au moins 6 caractères.' });
+    }
+
+    const role: UserRole = chosenRole === 'PROVIDER' ? 'PROVIDER' : 'CLIENT';
+    const result = await AuthService.registerWithPassword({
+      email,
+      password,
+      fullName,
+      phone,
+      chosenRole: role,
+      casablancaDistrict,
+      trades
+    });
+    res.status(201).json(result);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+apiRouter.post('/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email et mot de passe obligatoires.' });
+    }
+    const result = await AuthService.loginWithPassword({ email, password });
+    res.json(result);
+  } catch (error: any) {
+    res.status(401).json({ error: error.message });
+  }
+});
+
 apiRouter.post('/auth/google', async (req, res) => {
   try {
     const { googleId, email, fullName, avatarUrl, chosenRole, phone } = req.body;
@@ -31,7 +107,6 @@ apiRouter.post('/auth/google', async (req, res) => {
       return res.status(400).json({ error: 'Email et nom complet obligatoires.' });
     }
 
-    // Rôle unique : soit CLIENT, soit PROVIDER
     const role: UserRole = chosenRole === 'PROVIDER' ? 'PROVIDER' : 'CLIENT';
 
     const result = await AuthService.authenticateWithGoogle({
@@ -59,8 +134,9 @@ apiRouter.post('/auth/demo-login', async (req, res) => {
   const user = db.findUserByEmail(targetEmail);
   if (!user) return res.status(404).json({ error: 'Utilisateur de démo introuvable.' });
 
+  const providerProfile = user.role === 'PROVIDER' ? db.findProviderByUserId(user.id) : undefined;
   const token = AuthService.generateToken(user);
-  res.json({ user, token });
+  res.json({ user: AuthService.sanitizeUser(user), token, providerProfile });
 });
 
 apiRouter.get('/auth/me', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
@@ -69,12 +145,16 @@ apiRouter.get('/auth/me', authMiddleware, (req: AuthenticatedRequest, res: Respo
   if (user.role === 'PROVIDER') {
     providerProfile = db.findProviderByUserId(user.id);
   }
-  res.json({ user, providerProfile });
+  res.json({ user: AuthService.sanitizeUser(user), providerProfile });
 });
 
 // -----------------------------------------------------------------------------
-// 2. RÉFÉRENTIEL CASABLANCA & GÉOLOCALISATION
+// 2. CATÉGORIES DE MÉTIERS, BESOINS PRÉDÉFINIS & GÉOLOCALISATION CASABLANCA
 // -----------------------------------------------------------------------------
+apiRouter.get('/categories', (req, res) => {
+  res.json(db.getAllCategories());
+});
+
 apiRouter.get('/geo/casablanca/districts', (req, res) => {
   res.json(CASABLANCA_DISTRICTS);
 });
@@ -272,6 +352,58 @@ apiRouter.post('/providers/verification', authMiddleware, roleGuard(['PROVIDER']
   res.json({ message: 'Dossier de vérification soumis avec succès. Examen sous 24h ouvrées.', profile });
 });
 
+// Mise à jour du profil artisan (bio, tarifs, disponibilité, quartier, métiers)
+apiRouter.patch('/providers/profile', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const profile = db.findProviderByUserId(user.id);
+  if (!profile) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+
+  const { publicName, bio, trades, casablancaDistrict, isAvailable, indicativeHourlyRate, experienceYears, languages } = req.body;
+  const district = casablancaDistrict ? GeoService.getDistrictById(casablancaDistrict) : undefined;
+
+  const updated = db.updateProviderProfile(profile.id, {
+    publicName: publicName ?? profile.publicName,
+    bio: bio ?? profile.bio,
+    trades: Array.isArray(trades) && trades.length > 0 ? trades : profile.trades,
+    casablancaDistrict: district ? district.nameFr : (casablancaDistrict ?? profile.casablancaDistrict),
+    latitude: district ? district.latitude : profile.latitude,
+    longitude: district ? district.longitude : profile.longitude,
+    isAvailable: typeof isAvailable === 'boolean' ? isAvailable : profile.isAvailable,
+    indicativeHourlyRate: indicativeHourlyRate !== undefined ? Number(indicativeHourlyRate) : profile.indicativeHourlyRate,
+    experienceYears: experienceYears !== undefined ? Number(experienceYears) : profile.experienceYears,
+    languages: Array.isArray(languages) ? languages : profile.languages
+  });
+
+  res.json(updated);
+});
+
+// Ajout d'une réalisation au portfolio de l'artisan
+apiRouter.post('/providers/portfolio', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const profile = db.findProviderByUserId(user.id);
+  if (!profile) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+
+  const { title, description, imageUrl, serviceCategory } = req.body;
+  if (!title || !imageUrl) {
+    return res.status(400).json({ error: 'Titre et URL de photo obligatoires.' });
+  }
+
+  const newItem = {
+    id: `port_${Date.now()}`,
+    title,
+    description: description || '',
+    imageUrl,
+    serviceCategory: serviceCategory || profile.trades[0] || 'Divers',
+    createdAt: new Date().toISOString()
+  };
+
+  const updated = db.updateProviderProfile(profile.id, {
+    portfolio: [newItem, ...profile.portfolio]
+  });
+
+  res.status(201).json(updated);
+});
+
 // -----------------------------------------------------------------------------
 // 4. DEMANDES DE PRESTATIONS & GESTION DE LA CONFIDENTIALITÉ
 // -----------------------------------------------------------------------------
@@ -345,8 +477,20 @@ apiRouter.get('/requests', authMiddleware, (req: AuthenticatedRequest, res: Resp
     requests = (db as any).requests ? Array.from((db as any).requests.values()) : [];
   }
 
-  // Application de la règle de confidentialité stricte de l'adresse
-  const sanitized = requests.map(r => sanitizeRequestAddress(r, user));
+  // Application de la règle de confidentialité stricte de l'adresse + enrichissement
+  const sanitized = requests.map(r => {
+    const safeReq = sanitizeRequestAddress(r, user);
+    const latestQuote = db.findLatestQuote(r.id);
+    const provider = db.findProviderById(r.providerId);
+    const client = db.findUserById(r.clientId);
+    return {
+      ...safeReq,
+      latestQuote: latestQuote || null,
+      providerName: provider?.publicName || 'Artisan',
+      providerAvatarUrl: provider?.avatarUrl || null,
+      clientName: client?.fullName || 'Client'
+    };
+  });
   res.json(sanitized);
 });
 
@@ -354,6 +498,7 @@ apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: 
   const user = req.user!;
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(user, request)) return res.status(403).json({ error: 'Accès à cette demande refusé.' });
 
   const client = db.findUserById(request.clientId);
   const provider = db.findProviderById(request.providerId);
@@ -379,12 +524,43 @@ apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: 
 apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(req.user!, request)) return res.status(403).json({ error: 'Cette demande ne vous est pas destinée.' });
 
-  const { laborPrice, travelPrice, materialCost, estimatedDuration, notes } = req.body;
+  const {
+    laborPrice,
+    travelPrice,
+    materialCost,
+    materialItems,
+    materialJustification,
+    estimatedDuration,
+    notes
+  } = req.body;
 
-  const labor = Number(laborPrice) || 0;
-  const travel = Number(travelPrice) || 0;
-  const material = Number(materialCost) || 0;
+  const labor = Math.max(0, Number(laborPrice) || 0);
+  // Règle métier mode déplacement : Mode A (client se déplace) ou Sans déplacement => frais de déplacement = 0 MAD
+  const travel =
+    request.displacementMode === 'MODE_B_PROVIDER_MOVES'
+      ? Math.max(0, Number(travelPrice) || 0)
+      : 0;
+
+  let parsedItems: any[] = [];
+  let material = Math.max(0, Number(materialCost) || 0);
+
+  if (Array.isArray(materialItems) && materialItems.length > 0) {
+    parsedItems = materialItems.map((item: any, idx: number) => {
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const unitP = Math.max(0, Number(item.unitPrice) || 0);
+      return {
+        id: item.id || `mat_${Date.now()}_${idx}`,
+        name: String(item.name || 'Fourniture'),
+        quantity: qty,
+        unitPrice: unitP,
+        total: qty * unitP,
+        receiptNote: item.receiptNote ? String(item.receiptNote) : ''
+      };
+    });
+    material = parsedItems.reduce((sum, item) => sum + item.total, 0);
+  }
 
   // Calcul immuable et vérifié côté serveur
   const total = labor + travel + material;
@@ -399,6 +575,8 @@ apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), 
     laborPrice: labor,
     travelPrice: travel,
     materialCost: material,
+    materialItems: parsedItems,
+    materialJustification: materialJustification || '',
     totalPrice: total,
     estimatedDuration: estimatedDuration || '1h30',
     notes: notes || '',
@@ -424,6 +602,7 @@ apiRouter.post('/requests/:id/quotes/accept', authMiddleware, roleGuard(['CLIENT
   const user = req.user!;
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(user, request)) return res.status(403).json({ error: 'Accès à cette demande refusé.' });
 
   if (request.clientId !== user.id) {
     return res.status(403).json({ error: 'Seul le client initiateur peut accepter le devis.' });
@@ -465,6 +644,7 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
   const { newStatus, disputeReason } = req.body;
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(user, request)) return res.status(403).json({ error: 'Accès à cette demande refusé.' });
 
   // Validation des transitions autorisées selon le rôle
   if (newStatus === 'IN_PROGRESS' && user.role === 'PROVIDER') {
@@ -476,7 +656,10 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
     db.updateRequest(request.id, { status: 'CLOSED_BY_CLIENT', completedAt: new Date().toISOString() });
     kafka.publishEvent('lmaw9af.requests.closed', { requestId: request.id, clientId: user.id });
   } else if (newStatus === 'DISPUTE') {
-    db.updateRequest(request.id, { status: 'DISPUTE' });
+    if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
+      return res.status(400).json({ error: 'Seuls les participants peuvent signaler un litige.' });
+    }
+    db.updateRequest(request.id, { status: 'DISPUTE', disputeReason: disputeReason || '' });
     kafka.publishEvent('lmaw9af.disputes.flagged', {
       requestId: request.id,
       flaggedBy: user.id,
@@ -492,6 +675,54 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
   res.json(updated);
 });
 
+// Déclaration d'un retard par le prestataire (avec notification automatique dans le chat & Kafka)
+apiRouter.post('/requests/:id/delay', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const request = db.findRequestById(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(user, request) || user.role !== 'PROVIDER') {
+    return res.status(403).json({ error: 'Seul l’artisan concerné peut déclarer un retard.' });
+  }
+
+  const { delayMinutes, reason } = req.body;
+  const minutes = Math.max(5, Number(delayMinutes) || 15);
+  const cleanReason = String(reason || 'Retard dû à la circulation à Casablanca');
+
+  const delayInfo = {
+    delayMinutes: minutes,
+    reason: cleanReason,
+    declaredAt: new Date().toISOString(),
+    declaredBy: user.fullName
+  };
+
+  const updatedReq = db.updateRequest(request.id, { delayInfo });
+
+  // Message automatique dans la discussion pour prévenir le client immédiatement
+  const alertMsg: ChatMessage = {
+    id: `msg_delay_${Date.now()}`,
+    requestId: request.id,
+    senderId: user.id,
+    senderName: user.fullName,
+    senderRole: user.role,
+    content: `⏰ Retard déclaré (+${minutes} min) — Motif : ${cleanReason}`,
+    isRead: false,
+    createdAt: new Date().toISOString()
+  };
+  db.saveMessage(alertMsg);
+
+  kafka.publishEvent('lmaw9af.messages.sent', alertMsg);
+  kafka.publishEvent('lmaw9af.requests.delay_declared', {
+    requestId: request.id,
+    ...delayInfo
+  });
+
+  res.json({
+    message: `Retard de ${minutes} minutes déclaré et notifié au client.`,
+    request: updatedReq,
+    alertMessage: alertMsg
+  });
+});
+
 // -----------------------------------------------------------------------------
 // 7. MESSAGERIE TEMPS RÉEL (CHAT)
 // -----------------------------------------------------------------------------
@@ -501,7 +732,8 @@ apiRouter.post('/requests/:id/messages', authMiddleware, (req: AuthenticatedRequ
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
 
   const { content, attachmentUrl } = req.body;
-  if (!content || content.trim() === '') {
+  if (!canAccessRequest(user, request)) return res.status(403).json({ error: 'Accès à cette conversation refusé.' });
+  if ((!content || content.trim() === '') && !attachmentUrl) {
     return res.status(400).json({ error: 'Message vide.' });
   }
 
@@ -511,7 +743,7 @@ apiRouter.post('/requests/:id/messages', authMiddleware, (req: AuthenticatedRequ
     senderId: user.id,
     senderName: user.fullName,
     senderRole: user.role,
-    content,
+    content: content || '',
     attachmentUrl,
     isRead: false,
     createdAt: new Date().toISOString()
@@ -519,12 +751,8 @@ apiRouter.post('/requests/:id/messages', authMiddleware, (req: AuthenticatedRequ
 
   db.saveMessage(message);
 
-  // Émission Kafka
-  kafka.publishEvent('lmaw9af.messages.sent', {
-    requestId: request.id,
-    messageId: message.id,
-    senderId: message.senderId
-  });
+  // Émission Kafka (payload complet pour diffusion Socket.IO temps réel)
+  kafka.publishEvent('lmaw9af.messages.sent', message);
 
   res.status(201).json(message);
 });
@@ -778,6 +1006,13 @@ apiRouter.get('/admin/audit-logs', authMiddleware, roleGuard(['ADMIN']), (req, r
 // -----------------------------------------------------------------------------
 // HELPER: RÈGLE STRICTE DE MASQUAGE DE L'ADRESSE (Vie Privée)
 // -----------------------------------------------------------------------------
+function canAccessRequest(user: AuthenticatedRequest['user'], request: ServiceRequest): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return true;
+  if (request.clientId === user.id) return true;
+  return user.role === 'PROVIDER' && db.findProviderByUserId(user.id)?.id === request.providerId;
+}
+
 function sanitizeRequestAddress(req: ServiceRequest, viewer: any): ServiceRequest {
   const unlockedStatuses = ['ACCEPTED', 'IN_PROGRESS', 'COMPLETED_BY_PROVIDER', 'CLOSED_BY_CLIENT'];
   const isUnlocked = unlockedStatuses.includes(req.status);

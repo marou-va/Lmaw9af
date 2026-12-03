@@ -25,11 +25,58 @@ class UserModel {
       email: json['email'] ?? '',
       fullName: json['fullName'] ?? '',
       phone: json['phone'] ?? '+212 600 000000',
-      avatarUrl: json['avatarUrl'] ?? 'https://images.unsplash.com/photo-1534528741775-53994a69daeb',
+      avatarUrl: json['avatarUrl'] ??
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
       role: json['role'] == 'PROVIDER'
           ? UserRole.provider
           : (json['role'] == 'ADMIN' ? UserRole.admin : UserRole.client),
       preferredLanguage: json['preferredLanguage'] ?? 'fr',
+    );
+  }
+}
+
+class PredefinedNeedModel {
+  final String id;
+  final String titleFr;
+  final String titleAr;
+
+  PredefinedNeedModel({
+    required this.id,
+    required this.titleFr,
+    required this.titleAr,
+  });
+
+  factory PredefinedNeedModel.fromJson(Map<String, dynamic> json) {
+    return PredefinedNeedModel(
+      id: json['id'] ?? '',
+      titleFr: json['titleFr'] ?? '',
+      titleAr: json['titleAr'] ?? '',
+    );
+  }
+}
+
+class ServiceCategoryModel {
+  final String id;
+  final String nameFr;
+  final String nameAr;
+  final List<PredefinedNeedModel> predefinedNeeds;
+
+  ServiceCategoryModel({
+    required this.id,
+    required this.nameFr,
+    required this.nameAr,
+    required this.predefinedNeeds,
+  });
+
+  factory ServiceCategoryModel.fromJson(Map<String, dynamic> json) {
+    return ServiceCategoryModel(
+      id: json['id'] ?? '',
+      nameFr: json['nameFr'] ?? '',
+      nameAr: json['nameAr'] ?? '',
+      predefinedNeeds: (json['predefinedNeeds'] as List<dynamic>?)
+              ?.map((e) => PredefinedNeedModel.fromJson(e))
+              .toList() ??
+          [],
     );
   }
 }
@@ -89,40 +136,71 @@ class PortfolioItemModel {
   }
 }
 
+class DrivingEstimateModel {
+  final double drivingDistanceKm;
+  final int durationMinutes;
+
+  DrivingEstimateModel({
+    required this.drivingDistanceKm,
+    required this.durationMinutes,
+  });
+
+  factory DrivingEstimateModel.fromJson(Map<String, dynamic> json) {
+    return DrivingEstimateModel(
+      drivingDistanceKm: (json['drivingDistanceKm'] as num?)?.toDouble() ?? 0.0,
+      durationMinutes: (json['durationMinutes'] as num?)?.toInt() ?? 10,
+    );
+  }
+}
+
 class ProviderProfileModel {
   final String id;
   final String userId;
   final String publicName;
+  final String avatarUrl;
   final String bio;
   final List<String> trades;
   final String casablancaDistrict;
   final double latitude;
   final double longitude;
-  final String verificationStatus; // 'APPROVED', 'PENDING', 'REJECTED'
+  final String verificationStatus; // 'APPROVED', 'PENDING', 'REJECTED', 'SUSPENDED'
+  final String? verificationNotes;
   final double averageRating;
   final int reviewsCount;
   final bool isAvailable;
   final double indicativeHourlyRate;
+  final int experienceYears;
+  final List<String> languages;
   final double? distanceKm;
+  final DrivingEstimateModel? drivingEstimate;
   final String? cinNumber;
+  final String? cinRectoUrl;
+  final String? cinVersoUrl;
   final List<PortfolioItemModel> portfolio;
 
   ProviderProfileModel({
     required this.id,
     required this.userId,
     required this.publicName,
+    required this.avatarUrl,
     required this.bio,
     required this.trades,
     required this.casablancaDistrict,
     required this.latitude,
     required this.longitude,
     required this.verificationStatus,
+    this.verificationNotes,
     required this.averageRating,
     required this.reviewsCount,
     required this.isAvailable,
     required this.indicativeHourlyRate,
+    this.experienceYears = 1,
+    this.languages = const ['Darija', 'Français'],
     this.distanceKm,
+    this.drivingEstimate,
     this.cinNumber,
+    this.cinRectoUrl,
+    this.cinVersoUrl,
     required this.portfolio,
   });
 
@@ -133,24 +211,72 @@ class ProviderProfileModel {
       id: json['id'] ?? '',
       userId: json['userId'] ?? '',
       publicName: json['publicName'] ?? '',
+      avatarUrl: json['avatarUrl'] ??
+          'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80',
       bio: json['bio'] ?? '',
       trades: (json['trades'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [],
       casablancaDistrict: json['casablancaDistrict'] ?? 'Maârif',
       latitude: (json['latitude'] as num?)?.toDouble() ?? 33.5821,
       longitude: (json['longitude'] as num?)?.toDouble() ?? -7.6366,
       verificationStatus: json['verificationStatus'] ?? 'PENDING',
-      averageRating: (json['averageRating'] as num?)?.toDouble() ?? 5.0,
+      verificationNotes: json['verificationNotes'],
+      averageRating: (json['averageRating'] as num?)?.toDouble() ?? 0.0,
       reviewsCount: (json['reviewsCount'] as num?)?.toInt() ?? 0,
       isAvailable: json['isAvailable'] ?? true,
       indicativeHourlyRate: (json['indicativeHourlyRate'] as num?)?.toDouble() ?? 150.0,
+      experienceYears: (json['experienceYears'] as num?)?.toInt() ?? 1,
+      languages: (json['languages'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? ['Darija', 'Français'],
       distanceKm: (json['distanceKm'] as num?)?.toDouble(),
+      drivingEstimate: json['drivingEstimate'] != null
+          ? DrivingEstimateModel.fromJson(json['drivingEstimate'])
+          : null,
       cinNumber: json['cinNumber'],
+      cinRectoUrl: json['cinRectoUrl'],
+      cinVersoUrl: json['cinVersoUrl'],
       portfolio: (json['portfolio'] as List<dynamic>?)
               ?.map((e) => PortfolioItemModel.fromJson(e))
               .toList() ??
           [],
     );
   }
+}
+
+class MaterialItemModel {
+  final String id;
+  final String name;
+  final int quantity;
+  final double unitPrice;
+  final double total;
+  final String receiptNote;
+
+  MaterialItemModel({
+    required this.id,
+    required this.name,
+    required this.quantity,
+    required this.unitPrice,
+    required this.total,
+    this.receiptNote = '',
+  });
+
+  factory MaterialItemModel.fromJson(Map<String, dynamic> json) {
+    return MaterialItemModel(
+      id: json['id'] ?? '',
+      name: json['name'] ?? '',
+      quantity: (json['quantity'] as num?)?.toInt() ?? 1,
+      unitPrice: (json['unitPrice'] as num?)?.toDouble() ?? 0.0,
+      total: (json['total'] as num?)?.toDouble() ?? 0.0,
+      receiptNote: json['receiptNote'] ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'quantity': quantity,
+        'unitPrice': unitPrice,
+        'total': total,
+        'receiptNote': receiptNote,
+      };
 }
 
 class QuoteModel {
@@ -160,6 +286,8 @@ class QuoteModel {
   final double laborPrice;
   final double travelPrice;
   final double materialCost;
+  final List<MaterialItemModel> materialItems;
+  final String materialJustification;
   final double totalPrice;
   final String estimatedDuration;
   final String notes;
@@ -172,6 +300,8 @@ class QuoteModel {
     required this.laborPrice,
     required this.travelPrice,
     required this.materialCost,
+    this.materialItems = const [],
+    this.materialJustification = '',
     required this.totalPrice,
     required this.estimatedDuration,
     required this.notes,
@@ -182,10 +312,15 @@ class QuoteModel {
     return QuoteModel(
       id: json['id'] ?? '',
       requestId: json['requestId'] ?? '',
-      version: json['version'] ?? 1,
+      version: (json['version'] as num?)?.toInt() ?? 1,
       laborPrice: (json['laborPrice'] as num?)?.toDouble() ?? 0.0,
       travelPrice: (json['travelPrice'] as num?)?.toDouble() ?? 0.0,
       materialCost: (json['materialCost'] as num?)?.toDouble() ?? 0.0,
+      materialItems: (json['materialItems'] as List<dynamic>?)
+              ?.map((e) => MaterialItemModel.fromJson(e))
+              .toList() ??
+          [],
+      materialJustification: json['materialJustification'] ?? '',
       totalPrice: (json['totalPrice'] as num?)?.toDouble() ?? 0.0,
       estimatedDuration: json['estimatedDuration'] ?? '1 heure',
       notes: json['notes'] ?? '',
@@ -194,10 +329,36 @@ class QuoteModel {
   }
 }
 
+class DelayDeclarationModel {
+  final int delayMinutes;
+  final String reason;
+  final String declaredAt;
+  final String declaredBy;
+
+  DelayDeclarationModel({
+    required this.delayMinutes,
+    required this.reason,
+    required this.declaredAt,
+    required this.declaredBy,
+  });
+
+  factory DelayDeclarationModel.fromJson(Map<String, dynamic> json) {
+    return DelayDeclarationModel(
+      delayMinutes: (json['delayMinutes'] as num?)?.toInt() ?? 15,
+      reason: json['reason'] ?? '',
+      declaredAt: json['declaredAt'] ?? '',
+      declaredBy: json['declaredBy'] ?? '',
+    );
+  }
+}
+
 class ServiceRequestModel {
   final String id;
   final String clientId;
   final String providerId;
+  final String? providerName;
+  final String? providerAvatarUrl;
+  final String? clientName;
   final String serviceCategory;
   final String title;
   final String description;
@@ -207,6 +368,7 @@ class ServiceRequestModel {
   final double latitude;
   final double longitude;
   final String status;
+  final DelayDeclarationModel? delayInfo;
   final String scheduledAt;
   final QuoteModel? latestQuote;
 
@@ -214,6 +376,9 @@ class ServiceRequestModel {
     required this.id,
     required this.clientId,
     required this.providerId,
+    this.providerName,
+    this.providerAvatarUrl,
+    this.clientName,
     required this.serviceCategory,
     required this.title,
     required this.description,
@@ -223,6 +388,7 @@ class ServiceRequestModel {
     required this.latitude,
     required this.longitude,
     required this.status,
+    this.delayInfo,
     required this.scheduledAt,
     this.latestQuote,
   });
@@ -235,6 +401,9 @@ class ServiceRequestModel {
       id: json['id'] ?? '',
       clientId: json['clientId'] ?? '',
       providerId: json['providerId'] ?? '',
+      providerName: json['providerName'],
+      providerAvatarUrl: json['providerAvatarUrl'],
+      clientName: json['clientName'],
       serviceCategory: json['serviceCategory'] ?? '',
       title: json['title'] ?? '',
       description: json['description'] ?? '',
@@ -244,6 +413,7 @@ class ServiceRequestModel {
       latitude: (json['latitude'] as num?)?.toDouble() ?? 33.5821,
       longitude: (json['longitude'] as num?)?.toDouble() ?? -7.6366,
       status: json['status'] ?? 'DRAFT_SENT',
+      delayInfo: json['delayInfo'] != null ? DelayDeclarationModel.fromJson(json['delayInfo']) : null,
       scheduledAt: json['scheduledAt'] ?? '',
       latestQuote: json['latestQuote'] != null ? QuoteModel.fromJson(json['latestQuote']) : null,
     );
@@ -257,6 +427,7 @@ class ChatMessageModel {
   final String senderName;
   final String senderRole;
   final String content;
+  final String? attachmentUrl;
   final String createdAt;
 
   ChatMessageModel({
@@ -266,6 +437,7 @@ class ChatMessageModel {
     required this.senderName,
     required this.senderRole,
     required this.content,
+    this.attachmentUrl,
     required this.createdAt,
   });
 
@@ -277,8 +449,34 @@ class ChatMessageModel {
       senderName: json['senderName'] ?? '',
       senderRole: json['senderRole'] ?? 'CLIENT',
       content: json['content'] ?? '',
+      attachmentUrl: json['attachmentUrl'],
       createdAt: json['createdAt'] ?? '',
     );
   }
 }
 
+class ReviewModel {
+  final String id;
+  final String clientName;
+  final int rating;
+  final String comment;
+  final String createdAt;
+
+  ReviewModel({
+    required this.id,
+    required this.clientName,
+    required this.rating,
+    required this.comment,
+    required this.createdAt,
+  });
+
+  factory ReviewModel.fromJson(Map<String, dynamic> json) {
+    return ReviewModel(
+      id: json['id'] ?? '',
+      clientName: json['clientName'] ?? 'Client',
+      rating: (json['rating'] as num?)?.toInt() ?? 5,
+      comment: json['comment'] ?? '',
+      createdAt: json['createdAt'] ?? '',
+    );
+  }
+}

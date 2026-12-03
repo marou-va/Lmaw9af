@@ -7,6 +7,8 @@ class CasablancaMapView extends StatefulWidget {
   final ProviderProfileModel? selectedProvider;
   final Function(ProviderProfileModel) onProviderSelected;
   final bool isGpsActive;
+  final double userLat;
+  final double userLon;
 
   const CasablancaMapView({
     super.key,
@@ -14,6 +16,8 @@ class CasablancaMapView extends StatefulWidget {
     this.selectedProvider,
     required this.onProviderSelected,
     this.isGpsActive = true,
+    this.userLat = 33.5880,
+    this.userLon = -7.6380,
   });
 
   @override
@@ -23,6 +27,8 @@ class CasablancaMapView extends StatefulWidget {
 class _CasablancaMapViewState extends State<CasablancaMapView> {
   @override
   Widget build(BuildContext context) {
+    final userOffset = _latLonToOffsets(widget.userLat, widget.userLon);
+
     return Container(
       height: 230,
       width: double.infinity,
@@ -42,16 +48,16 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
         borderRadius: BorderRadius.circular(19),
         child: Stack(
           children: [
-            // Fond Cartographique Canvas Casablanca
             CustomPaint(
               size: const Size(double.infinity, 230),
               painter: CasablancaMapPainter(
                 providers: widget.providers,
                 selectedProvider: widget.selectedProvider,
+                userOffset: userOffset,
               ),
             ),
 
-            // Badge En-tête : Carte Interactive Casablanca
+            // Badge En-tête
             Positioned(
               top: 12,
               left: 12,
@@ -65,12 +71,16 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.radar, color: AppColors.emeraldLight, size: 14),
+                    Icon(
+                      widget.isGpsActive ? Icons.gps_fixed : Icons.location_city,
+                      color: AppColors.emeraldLight,
+                      size: 14,
+                    ),
                     const SizedBox(width: 6),
                     Text(
                       widget.isGpsActive
-                          ? 'Radar GPS actif (Casablanca WGS84)'
-                          : 'Casablanca (Sélection Quartier)',
+                          ? 'GPS Actuel (${widget.userLat.toStringAsFixed(3)}, ${widget.userLon.toStringAsFixed(3)})'
+                          : 'Casablanca (Quartier sélectionné)',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11,
@@ -82,21 +92,21 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
               ),
             ),
 
-            // Épingles interactives des artisans sur la carte
+            // Épingles interactives des artisans
             ...widget.providers.map((p) {
               final pos = _latLonToOffsets(p.latitude, p.longitude);
               final isSelected = widget.selectedProvider?.id == p.id;
 
               return Positioned(
-                left: pos.dx - 18,
-                top: pos.dy - 36,
+                left: pos.dx.clamp(16.0, 310.0) - 18,
+                top: pos.dy.clamp(30.0, 210.0) - 36,
                 child: GestureDetector(
                   onTap: () => widget.onProviderSelected(p),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       AnimatedContainer(
-                        duration: const Duration(milliseconds: 300),
+                        duration: const Duration(milliseconds: 250),
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
                           color: isSelected ? AppColors.emerald : AppColors.slate800,
@@ -113,7 +123,7 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
                           ],
                         ),
                         child: Text(
-                          p.publicName.split(' ').first,
+                          p.publicName.split(' ').take(2).join(' '),
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: isSelected ? 10 : 9,
@@ -132,10 +142,10 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
               );
             }),
 
-            // Repère GPS Client (Fatima Zahra - Bourgogne)
+            // Repère GPS Client en temps réel
             Positioned(
-              left: _latLonToOffsets(33.5975, -7.6438).dx - 10,
-              top: _latLonToOffsets(33.5975, -7.6438).dy - 10,
+              left: userOffset.dx.clamp(16.0, 320.0) - 10,
+              top: userOffset.dy.clamp(30.0, 210.0) - 10,
               child: Container(
                 width: 20,
                 height: 20,
@@ -162,25 +172,29 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
     );
   }
 
-  // Projection cartographique normalisée pour Casablanca
   Offset _latLonToOffsets(double lat, double lon) {
-    const minLat = 33.535;
+    const minLat = 33.520;
     const maxLat = 33.615;
-    const minLon = -7.700;
-    const maxLon = -7.530;
+    const minLon = -7.705;
+    const maxLon = -7.520;
 
     final xNorm = (lon - minLon) / (maxLon - minLon);
     final yNorm = 1.0 - ((lat - minLat) / (maxLat - minLat));
 
-    return Offset(xNorm * 320 + 20, yNorm * 180 + 25);
+    return Offset(xNorm * 310 + 20, yNorm * 170 + 30);
   }
 }
 
 class CasablancaMapPainter extends CustomPainter {
   final List<ProviderProfileModel> providers;
   final ProviderProfileModel? selectedProvider;
+  final Offset userOffset;
 
-  CasablancaMapPainter({required this.providers, this.selectedProvider});
+  CasablancaMapPainter({
+    required this.providers,
+    this.selectedProvider,
+    required this.userOffset,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -192,20 +206,18 @@ class CasablancaMapPainter extends CustomPainter {
     final oceanPath = Path()
       ..moveTo(0, 0)
       ..lineTo(size.width, 0)
-      ..lineTo(size.width, size.height * 0.28)
-      ..quadraticBezierTo(size.width * 0.6, size.height * 0.22, size.width * 0.3, size.height * 0.42)
-      ..lineTo(0, size.height * 0.55)
+      ..lineTo(size.width, size.height * 0.26)
+      ..quadraticBezierTo(size.width * 0.6, size.height * 0.20, size.width * 0.3, size.height * 0.40)
+      ..lineTo(0, size.height * 0.52)
       ..close();
     canvas.drawPath(oceanPath, oceanPaint);
 
-    // Ligne côtière (Corniche Casablanca)
     final coastPaint = Paint()
       ..color = const Color(0xFF38BDF8).withValues(alpha: 0.5)
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke;
     canvas.drawPath(oceanPath, coastPaint);
 
-    // Grille radar de repérage spatial
     final gridPaint = Paint()
       ..color = Colors.white.withValues(alpha: 0.04)
       ..strokeWidth = 1;
@@ -216,13 +228,13 @@ class CasablancaMapPainter extends CustomPainter {
       canvas.drawLine(Offset(0, j), Offset(size.width, j), gridPaint);
     }
 
-    // Cercles de distance radar (5 km, 10 km)
+    // Cercles radar centrés sur l'utilisateur
     final circlePaint = Paint()
-      ..color = AppColors.emeraldLight.withValues(alpha: 0.12)
+      ..color = AppColors.emeraldLight.withValues(alpha: 0.14)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
-    canvas.drawCircle(Offset(size.width * 0.45, size.height * 0.55), 45, circlePaint);
-    canvas.drawCircle(Offset(size.width * 0.45, size.height * 0.55), 90, circlePaint);
+    canvas.drawCircle(userOffset, 45, circlePaint);
+    canvas.drawCircle(userOffset, 90, circlePaint);
   }
 
   @override

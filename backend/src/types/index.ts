@@ -4,6 +4,7 @@ export type UserStatus = 'ACTIVE' | 'SUSPENDED';
 export interface User {
   id: string;
   email: string;
+  passwordHash?: string;
   googleId?: string;
   fullName: string;
   phone: string;
@@ -13,6 +14,19 @@ export interface User {
   preferredLanguage: 'fr' | 'ar';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PredefinedNeed {
+  id: string;
+  titleFr: string;
+  titleAr: string;
+}
+
+export interface ServiceCategory {
+  id: string;
+  nameFr: string;
+  nameAr: string;
+  predefinedNeeds: PredefinedNeed[];
 }
 
 export type VerificationStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
@@ -30,6 +44,7 @@ export interface ProviderProfile {
   id: string;
   userId: string;
   publicName: string;
+  avatarUrl?: string;
   bio: string;
   trades: string[]; // e.g. ["plombier", "electricien"]
   casablancaDistrict: string; // e.g. "Maârif", "Derb Sultan"
@@ -45,6 +60,8 @@ export interface ProviderProfile {
   reviewsCount: number;
   isAvailable: boolean;
   indicativeHourlyRate?: number;
+  experienceYears?: number;
+  languages?: string[];
   portfolio: PortfolioItem[];
 }
 
@@ -70,6 +87,13 @@ export type RequestStatus =
   | 'CANCELLED'
   | 'DISPUTE';
 
+export interface DelayDeclaration {
+  delayMinutes: number;
+  reason: string;
+  declaredAt: string;
+  declaredBy: string;
+}
+
 export interface ServiceRequest {
   id: string;
   clientId: string;
@@ -84,13 +108,24 @@ export interface ServiceRequest {
   latitude: number;
   longitude: number;
   status: RequestStatus;
+  delayInfo?: DelayDeclaration;
   scheduledAt: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  disputeReason?: string;
 }
 
 export type QuoteStatus = 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'SUPERSEDED';
+
+export interface MaterialItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  total: number;
+  receiptNote?: string;
+}
 
 export interface Quote {
   id: string;
@@ -99,6 +134,8 @@ export interface Quote {
   laborPrice: number;     // Prix main d'œuvre en MAD
   travelPrice: number;    // Frais déplacement en MAD
   materialCost: number;   // Fournitures en MAD
+  materialItems?: MaterialItem[]; // Détail justifié des achats
+  materialJustification?: string; // Explication / référence facture
   totalPrice: number;     // Somme validée
   estimatedDuration: string; // ex: "2 heures", "1 demi-journée"
   notes?: string;

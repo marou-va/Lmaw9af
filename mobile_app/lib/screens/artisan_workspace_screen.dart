@@ -3,6 +3,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../i18n/app_localizations.dart';
 import '../theme/app_colors.dart';
+import 'request_detail_screen.dart';
 
 class ArtisanWorkspaceScreen extends StatefulWidget {
   const ArtisanWorkspaceScreen({super.key});
@@ -12,88 +13,37 @@ class ArtisanWorkspaceScreen extends StatefulWidget {
 }
 
 class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
-  final _laborController = TextEditingController(text: '150');
-  final _travelController = TextEditingController(text: '40');
-  final _materialController = TextEditingController(text: '60');
-  final _durationController = TextEditingController(text: '1 heure');
-  final _notesController = TextEditingController(text: 'Comprend déplacement et pièces');
+  List<ServiceRequestModel> _requests = [];
+  bool _loadingRequests = true;
+  String? _loadError;
 
-  void _openQuoteDialog(ServiceRequestModel r) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Émettre un Devis Chiffré', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: _laborController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Main d\'œuvre (MAD)'),
-              ),
-              TextField(
-                controller: _travelController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Frais de Déplacement (MAD)'),
-              ),
-              TextField(
-                controller: _materialController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Fournitures / Pièces (MAD)'),
-              ),
-              TextField(
-                controller: _durationController,
-                decoration: const InputDecoration(labelText: 'Durée estimée (ex: 2h)'),
-              ),
-              TextField(
-                controller: _notesController,
-                decoration: const InputDecoration(labelText: 'Notes pour le client'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Annuler'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.emerald, foregroundColor: Colors.white),
-            onPressed: () async {
-              final labor = double.tryParse(_laborController.text) ?? 150;
-              final travel = double.tryParse(_travelController.text) ?? 40;
-              final mat = double.tryParse(_materialController.text) ?? 50;
+  @override
+  void initState() {
+    super.initState();
+    _loadRequests();
+  }
 
-              await ApiService.submitQuote(
-                requestId: r.id,
-                laborPrice: labor,
-                travelPrice: travel,
-                materialCost: mat,
-                duration: _durationController.text,
-                notes: _notesController.text,
-              );
-
-              if (!mounted) return;
-              Navigator.pop(ctx);
-              setState(() {});
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Devis émis et transmis au client !'),
-                  backgroundColor: AppColors.emerald,
-                ),
-              );
-            },
-            child: const Text('Envoyer le Devis'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _loadRequests() async {
+    try {
+      final requests = await ApiService.getRequests();
+      if (!mounted) return;
+      setState(() {
+        _requests = requests;
+        _loadError = null;
+        _loadingRequests = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = e.toString();
+        _loadingRequests = false;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final brahim = ApiService.mockProviders.first;
+    final provider = ApiService.currentProviderProfile;
 
     return Directionality(
       textDirection: AppI18n.textDirection,
@@ -103,7 +53,7 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
           backgroundColor: Colors.white,
           elevation: 0.5,
           title: Text(
-            AppI18n.navArtisan,
+            AppI18n.navArtisanRequests,
             style: const TextStyle(color: AppColors.slate900, fontWeight: FontWeight.bold, fontSize: 16),
           ),
         ),
@@ -132,7 +82,7 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            brahim.publicName,
+                            provider?.publicName ?? ApiService.currentUser?.fullName ?? AppI18n.navArtisanProfile,
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                           ),
                           const SizedBox(height: 2),
@@ -145,7 +95,7 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  AppI18n.verifiedBadge,
+                                  (provider?.isApproved ?? false) ? AppI18n.verifiedBadge : AppI18n.pendingBadge,
                                   style: const TextStyle(color: AppColors.emerald, fontSize: 10, fontWeight: FontWeight.bold),
                                 ),
                               ),
@@ -153,7 +103,9 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'CIN vérifiée : ${brahim.cinNumber} • Casablanca, ${brahim.casablancaDistrict}',
+                            provider == null
+                                ? AppI18n.navArtisanProfile
+                                : 'CIN vérifiée : ${provider.cinNumber ?? '—'} • Casablanca, ${provider.casablancaDistrict}',
                             style: const TextStyle(color: AppColors.slate500, fontSize: 11),
                           ),
                         ],
@@ -170,7 +122,31 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
               ),
               const SizedBox(height: 10),
 
-              ...ApiService.mockRequests.map((r) {
+              if (_loadingRequests)
+                const Center(child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: CircularProgressIndicator(),
+                ))
+              else if (_loadError != null)
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () {
+                      setState(() => _loadingRequests = true);
+                      _loadRequests();
+                    },
+                    icon: const Icon(Icons.refresh),
+                    label: Text(_loadError!),
+                  ),
+                )
+              else if (_requests.isEmpty)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('Aucune demande reçue pour le moment.'),
+                  ),
+                )
+              else
+              ..._requests.map((r) {
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(14),
@@ -196,7 +172,7 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              r.status,
+                              AppI18n.translateStatus(r.status),
                               style: const TextStyle(color: AppColors.slate800, fontSize: 10, fontWeight: FontWeight.bold),
                             ),
                           ),
@@ -212,6 +188,10 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                         r.description,
                         style: const TextStyle(color: AppColors.slate600, fontSize: 12),
                       ),
+                      if (r.clientName != null) ...[
+                        const SizedBox(height: 4),
+                        Text('Client : ${r.clientName}', style: const TextStyle(color: AppColors.slate700, fontSize: 12, fontWeight: FontWeight.w600)),
+                      ],
                       const SizedBox(height: 6),
                       Text(
                         'Quartier : ${r.casablancaDistrict} • Mode : ${r.displacementMode}',
@@ -229,8 +209,14 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               icon: const Icon(Icons.calculate_outlined, size: 16),
-                              label: const Text('Émettre / Modifier le Devis', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                              onPressed: () => _openQuoteDialog(r),
+                              label: const Text('Ouvrir la demande', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              onPressed: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => RequestDetailScreen(request: r)),
+                                );
+                                _loadRequests();
+                              },
                             ),
                           ),
                         ],

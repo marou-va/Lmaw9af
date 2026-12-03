@@ -1,228 +1,472 @@
 import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../models/models.dart';
 
+class AuthSession {
+  final UserModel user;
+  final String token;
+  final ProviderProfileModel? providerProfile;
+
+  AuthSession({
+    required this.user,
+    required this.token,
+    this.providerProfile,
+  });
+}
+
 class ApiService {
-  // URLs d'accès (Web / Windows Desktop / Émulateur Android)
-  static const String baseUrl = 'http://localhost:4000/api/v1';
-  static const String androidEmulatorUrl = 'http://10.0.2.2:4000/api/v1';
+  static const String _tokenKey = 'lmaw9af_jwt_token';
+  static const String _serverUrlKey = 'lmaw9af_server_url';
 
-  static String activeBaseUrl = baseUrl;
-  static bool useMockData = true; // Permet de tester instantanément avec mock data réaliste
-
-  // ---------------------------------------------------------------------------
-  // DONNÉES MOCK RÉALISTES POUR CASABLANCA (TESTS HORS-LIGNE & DEMO)
-  // ---------------------------------------------------------------------------
-  static final List<CasablancaDistrictModel> mockDistricts = [
-    CasablancaDistrictModel(id: 'maarif', nameFr: 'Maârif', nameAr: 'المعاريف', latitude: 33.5821, longitude: -7.6366, zone: 'Centre'),
-    CasablancaDistrictModel(id: 'bourgogne', nameFr: 'Bourgogne', nameAr: 'بوركون', latitude: 33.5975, longitude: -7.6438, zone: 'Centre'),
-    CasablancaDistrictModel(id: 'gauthier', nameFr: 'Gauthier', nameAr: 'غوتيه', latitude: 33.5905, longitude: -7.6252, zone: 'Centre'),
-    CasablancaDistrictModel(id: 'anfa', nameFr: 'Anfa Supérieur', nameAr: 'أنفا العليا', latitude: 33.5867, longitude: -7.6622, zone: 'Ouest'),
-    CasablancaDistrictModel(id: 'ain_diab', nameFr: 'Aïn Diab', nameAr: 'عين الذئاب', latitude: 33.5843, longitude: -7.6835, zone: 'Ouest'),
-    CasablancaDistrictModel(id: 'derb_sultan', nameFr: 'Derb Sultan', nameAr: 'درب السلطان', latitude: 33.5684, longitude: -7.6074, zone: 'Sud'),
-    CasablancaDistrictModel(id: 'hay_hassani', nameFr: 'Hay Hassani', nameAr: 'الحي الحسني', latitude: 33.5583, longitude: -7.6744, zone: 'Sud'),
-    CasablancaDistrictModel(id: 'oulfa', nameFr: 'Oulfa', nameAr: 'الألفة', latitude: 33.5458, longitude: -7.6833, zone: 'Sud'),
-    CasablancaDistrictModel(id: 'sidi_maarouf', nameFr: 'Sidi Maârouf', nameAr: 'سيدي معروف', latitude: 33.5322, longitude: -7.6415, zone: 'Périphérie'),
-  ];
-
-  static final List<ProviderProfileModel> mockProviders = [
-    ProviderProfileModel(
-      id: 'prov_brahim',
-      userId: 'usr_artisan_brahim',
-      publicName: 'Si Brahim El Idrissi',
-      bio: 'Artisan plombier expérimenté depuis 18 ans. Recherche de fuite, dépannage rapide à Casablanca, installation sanitaire et chauffe-eau.',
-      trades: ['Plomberie', 'Sanitaire', 'Chauffe-eau'],
-      casablancaDistrict: 'Derb Sultan',
-      latitude: 33.5684,
-      longitude: -7.6074,
-      verificationStatus: 'APPROVED',
-      averageRating: 4.9,
-      reviewsCount: 28,
-      isAvailable: true,
-      indicativeHourlyRate: 150.0,
-      distanceKm: 3.6,
-      cinNumber: 'BK123456',
-      portfolio: [
-        PortfolioItemModel(
-          id: 'port_1',
-          title: 'Tuyauterie cuivre salle de bain Maârif',
-          description: 'Remplacement sans casser le carrelage.',
-          imageUrl: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?auto=format&fit=crop&w=400&q=80',
-          serviceCategory: 'Plomberie',
-        ),
-      ],
-    ),
-    ProviderProfileModel(
-      id: 'prov_karim',
-      userId: 'usr_artisan_karim',
-      publicName: 'Karim Électricité Pro',
-      bio: 'Électricien du bâtiment certifié. Tableaux électriques, disjoncteurs, éclairage LED, domotique et dépannage urgence.',
-      trades: ['Électricité', 'Domotique', 'Climatisation'],
-      casablancaDistrict: 'Maârif',
-      latitude: 33.5821,
-      longitude: -7.6366,
-      verificationStatus: 'APPROVED',
-      averageRating: 4.8,
-      reviewsCount: 19,
-      isAvailable: true,
-      indicativeHourlyRate: 180.0,
-      distanceKm: 0.7,
-      cinNumber: 'BE789012',
-      portfolio: [
-        PortfolioItemModel(
-          id: 'port_2',
-          title: 'Remise aux normes tableau 380V',
-          description: 'Protection différentielle et disjoncteurs neufs.',
-          imageUrl: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=400&q=80',
-          serviceCategory: 'Électricité',
-        ),
-      ],
-    ),
-    ProviderProfileModel(
-      id: 'prov_malika',
-      userId: 'usr_artisan_malika',
-      publicName: 'Lalla Malika Cherkaoui',
-      bio: 'Professionnelle de l\'entretien à domicile, ménage régulier ou grand nettoyage après travaux. Sérieuse, discrète et ponctuelle.',
-      trades: ['Ménage', 'Grand Nettoyage', 'Repassage'],
-      casablancaDistrict: 'Bourgogne',
-      latitude: 33.5975,
-      longitude: -7.6438,
-      verificationStatus: 'APPROVED',
-      averageRating: 5.0,
-      reviewsCount: 35,
-      isAvailable: true,
-      indicativeHourlyRate: 70.0,
-      distanceKm: 1.2,
-      cinNumber: 'BF334455',
-      portfolio: [],
-    ),
-  ];
-
-  static List<ServiceRequestModel> mockRequests = [
-    ServiceRequestModel(
-      id: 'req_demo_01',
-      clientId: 'usr_client_fatima',
-      providerId: 'prov_brahim',
-      serviceCategory: 'Plomberie',
-      title: 'Réparation fuite robinet mélangeur cuisine',
-      description: 'L\'eau s\'infiltre sous l\'évier depuis hier soir. Besoin d\'un remplacement de siphon ou joint.',
-      displacementMode: 'MODE_B_PROVIDER_MOVES',
-      casablancaDistrict: 'Bourgogne',
-      exactAddress: '14 Rue Taha Houceine, Résidence Al Manar 3ème étage, Bourgogne',
-      latitude: 33.5975,
-      longitude: -7.6438,
-      status: 'QUOTE_OFFERED',
-      scheduledAt: '2026-10-30T10:00:00Z',
-      latestQuote: QuoteModel(
-        id: 'quote_demo_01',
-        requestId: 'req_demo_01',
-        version: 1,
-        laborPrice: 150.0,
-        travelPrice: 40.0,
-        materialCost: 60.0,
-        totalPrice: 250.0,
-        estimatedDuration: '1 heure',
-        notes: 'Comprend la fourniture d\'un nouveau siphon PVC certifié.',
-        status: 'OFFERED',
-      ),
-    ),
-  ];
-
-  static List<ChatMessageModel> mockMessages = [
-    ChatMessageModel(
-      id: 'msg_1',
-      requestId: 'req_demo_01',
-      senderId: 'usr_client_fatima',
-      senderName: 'Fatima Zahra',
-      senderRole: 'CLIENT',
-      content: 'Salam Si Brahim, est-ce que vous seriez disponible demain matin vers 10h pour voir la fuite ?',
-      createdAt: '14:05',
-    ),
-    ChatMessageModel(
-      id: 'msg_2',
-      requestId: 'req_demo_01',
-      senderId: 'usr_artisan_brahim',
-      senderName: 'Si Brahim El Idrissi',
-      senderRole: 'PROVIDER',
-      content: 'Wa alaykoum salam Lalla Fatima. Oui je suis disponible. J\'ai préparé le devis complet avec déplacement depuis Derb Sultan et pièces de rechange.',
-      createdAt: '14:31',
-    ),
-  ];
-
-  // ---------------------------------------------------------------------------
-  // METHODES D'API AVEC BASCULE AUTOMATIQUE (BACKEND / MOCK)
-  // ---------------------------------------------------------------------------
-
-  /// Récupérer les quartiers de Casablanca
-  static Future<List<CasablancaDistrictModel>> getDistricts() async {
-    try {
-      final res = await http.get(Uri.parse('$activeBaseUrl/geo/casablanca/districts')).timeout(const Duration(seconds: 2));
-      if (res.statusCode == 200) {
-        final List<dynamic> data = jsonDecode(res.body);
-        return data.map((e) => CasablancaDistrictModel.fromJson(e)).toList();
-      }
-    } catch (_) {}
-    return mockDistricts;
+  // Par défaut : localhost sur Web/Desktop, IP Wi-Fi locale sur mobile réel
+  static String get defaultServerOrigin {
+    if (kIsWeb || defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.linux) {
+      return 'http://localhost:4000';
+    }
+    return 'http://192.168.0.101:4000';
   }
 
-  /// Recherche d'artisans validés avec filtres & GPS
+  static String serverOrigin = defaultServerOrigin;
+  static String? authToken;
+  static UserModel? currentUser;
+  static ProviderProfileModel? currentProviderProfile;
+
+  static String get apiBaseUrl => '$serverOrigin/api/v1';
+
+  static String mediaUrl(String url) => Uri.parse(serverOrigin).resolve(url).toString();
+
+  static Future<String> uploadMedia({
+    required Uint8List bytes,
+    required String filename,
+    required String mimeType,
+    String purpose = 'request',
+  }) async {
+    final request = http.MultipartRequest('POST', Uri.parse('$apiBaseUrl/media/upload'));
+    if (authToken != null && authToken!.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $authToken';
+    }
+    request.fields['purpose'] = purpose;
+    request.files.add(http.MultipartFile.fromBytes(
+      'file',
+      bytes,
+      filename: filename,
+      contentType: MediaType.parse(mimeType),
+    ));
+    final streamed = await request.send().timeout(const Duration(seconds: 30));
+    final response = await http.Response.fromStream(streamed);
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 201) {
+      throw Exception(data is Map ? data['error'] ?? 'Échec de l’envoi du fichier' : 'Échec de l’envoi du fichier');
+    }
+    return data['url'].toString();
+  }
+
+  static Map<String, String> get _headers {
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (authToken != null && authToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $authToken';
+    }
+    return headers;
+  }
+
+  static Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedUrl = prefs.getString(_serverUrlKey);
+    if (savedUrl != null && savedUrl.isNotEmpty) {
+      serverOrigin = savedUrl;
+    }
+    authToken = prefs.getString(_tokenKey);
+  }
+
+  static Future<void> setServerOrigin(String url) async {
+    final clean = url.trim().replaceAll(RegExp(r'/+$'), '');
+    serverOrigin = clean;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_serverUrlKey, clean);
+  }
+
+  static Future<void> _saveToken(String token) async {
+    authToken = token;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_tokenKey, token);
+  }
+
+  static Future<void> logout() async {
+    authToken = null;
+    currentUser = null;
+    currentProviderProfile = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_tokenKey);
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTHENTIFICATION SÉCURISÉE (BDD + JWT)
+  // ---------------------------------------------------------------------------
+  static Future<AuthSession?> restoreSession() async {
+    await init();
+    if (authToken == null || authToken!.isEmpty) return null;
+    try {
+      final res = await http
+          .get(Uri.parse('$apiBaseUrl/auth/me'), headers: _headers)
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        currentUser = UserModel.fromJson(data['user']);
+        currentProviderProfile = data['providerProfile'] != null
+            ? ProviderProfileModel.fromJson(data['providerProfile'])
+            : null;
+        return AuthSession(
+          user: currentUser!,
+          token: authToken!,
+          providerProfile: currentProviderProfile,
+        );
+      }
+      await logout();
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<AuthSession> loginWithPassword(String email, String password) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/auth/login'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'email': email, 'password': password}),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    final data = jsonDecode(res.body);
+    if (res.statusCode != 200) {
+      throw Exception(data['error'] ?? 'Erreur de connexion');
+    }
+
+    await _saveToken(data['token']);
+    currentUser = UserModel.fromJson(data['user']);
+    currentProviderProfile = data['providerProfile'] != null
+        ? ProviderProfileModel.fromJson(data['providerProfile'])
+        : null;
+
+    return AuthSession(
+      user: currentUser!,
+      token: data['token'],
+      providerProfile: currentProviderProfile,
+    );
+  }
+
+  static Future<AuthSession> registerWithPassword({
+    required String email,
+    required String password,
+    required String fullName,
+    required String phone,
+    required String chosenRole, // 'CLIENT' | 'PROVIDER'
+    String? casablancaDistrict,
+    List<String>? trades,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/auth/register'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'email': email,
+            'password': password,
+            'fullName': fullName,
+            'phone': phone,
+            'chosenRole': chosenRole,
+            'casablancaDistrict': casablancaDistrict,
+            'trades': trades,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    final data = jsonDecode(res.body);
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      throw Exception(data['error'] ?? 'Erreur d\'inscription');
+    }
+
+    await _saveToken(data['token']);
+    currentUser = UserModel.fromJson(data['user']);
+    currentProviderProfile = data['providerProfile'] != null
+        ? ProviderProfileModel.fromJson(data['providerProfile'])
+        : null;
+
+    return AuthSession(
+      user: currentUser!,
+      token: data['token'],
+      providerProfile: currentProviderProfile,
+    );
+  }
+
+  static Future<AuthSession> googleAuth({
+    required String email,
+    required String fullName,
+    required String chosenRole,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/auth/google'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'googleId': 'goog_${email.hashCode}',
+            'email': email,
+            'fullName': fullName,
+            'chosenRole': chosenRole,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    final data = jsonDecode(res.body);
+    if (res.statusCode != 200) {
+      throw Exception(data['error'] ?? 'Erreur Google Auth');
+    }
+
+    await _saveToken(data['token']);
+    currentUser = UserModel.fromJson(data['user']);
+    currentProviderProfile = data['providerProfile'] != null
+        ? ProviderProfileModel.fromJson(data['providerProfile'])
+        : null;
+
+    return AuthSession(
+      user: currentUser!,
+      token: data['token'],
+      providerProfile: currentProviderProfile,
+    );
+  }
+
+  static Future<AuthSession> demoLogin(String userType) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/auth/demo-login'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'userType': userType}),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    final data = jsonDecode(res.body);
+    if (res.statusCode != 200) {
+      throw Exception(data['error'] ?? 'Erreur de connexion démo');
+    }
+
+    await _saveToken(data['token']);
+    currentUser = UserModel.fromJson(data['user']);
+    currentProviderProfile = data['providerProfile'] != null
+        ? ProviderProfileModel.fromJson(data['providerProfile'])
+        : null;
+
+    return AuthSession(
+      user: currentUser!,
+      token: data['token'],
+      providerProfile: currentProviderProfile,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // RÉFÉRENTIELS BDD (CATÉGORIES & QUARTIERS CASABLANCA)
+  // ---------------------------------------------------------------------------
+  static Future<List<ServiceCategoryModel>> getCategories() async {
+    final res = await http
+        .get(Uri.parse('$apiBaseUrl/categories'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Impossible de charger les catégories');
+    final List<dynamic> data = jsonDecode(res.body);
+    return data.map((e) => ServiceCategoryModel.fromJson(e)).toList();
+  }
+
+  static Future<List<CasablancaDistrictModel>> getDistricts() async {
+    final res = await http
+        .get(Uri.parse('$apiBaseUrl/geo/casablanca/districts'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Impossible de charger les quartiers');
+    final List<dynamic> data = jsonDecode(res.body);
+    return data.map((e) => CasablancaDistrictModel.fromJson(e)).toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // RECHERCHE D'ARTISANS & KNN POSTGIS (100% BDD)
+  // ---------------------------------------------------------------------------
   static Future<List<ProviderProfileModel>> searchProviders({
     String? trade,
     String? district,
     double? userLat,
     double? userLon,
   }) async {
-    try {
-      String url = '$activeBaseUrl/providers/search?';
-      if (trade != null && trade.isNotEmpty) url += 'trade=${Uri.encodeComponent(trade)}&';
-      if (district != null && district.isNotEmpty) url += 'district=${Uri.encodeComponent(district)}&';
-      if (userLat != null && userLon != null) url += 'userLat=$userLat&userLon=$userLon&';
+    final params = <String, String>{};
+    if (trade != null && trade.isNotEmpty) params['trade'] = trade;
+    if (district != null && district.isNotEmpty) params['district'] = district;
+    if (userLat != null && userLon != null) {
+      params['userLat'] = userLat.toString();
+      params['userLon'] = userLon.toString();
+    }
 
-      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 2));
-      if (res.statusCode == 200) {
-        final List<dynamic> data = jsonDecode(res.body);
-        return data.map((e) => ProviderProfileModel.fromJson(e)).toList();
-      }
-    } catch (_) {}
-
-    // Mock filtering
-    return mockProviders.where((p) {
-      if (trade != null && trade.isNotEmpty && !p.trades.any((t) => t.toLowerCase().contains(trade.toLowerCase()))) {
-        return false;
-      }
-      if (district != null && district.isNotEmpty && p.casablancaDistrict.toLowerCase() != district.toLowerCase()) {
-        return false;
-      }
-      return p.isApproved;
-    }).toList();
+    final uri = Uri.parse('$apiBaseUrl/providers/search').replace(queryParameters: params);
+    final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Erreur recherche artisans');
+    final List<dynamic> data = jsonDecode(res.body);
+    return data.map((e) => ProviderProfileModel.fromJson(e)).toList();
   }
 
-  /// Recherche KNN des K=3 plus proches voisins
   static Future<List<ProviderProfileModel>> getKnnNearest({
     required double userLat,
     required double userLon,
     int k = 3,
     String? trade,
   }) async {
-    try {
-      String url = '$activeBaseUrl/providers/knn?userLat=$userLat&userLon=$userLon&k=$k&';
-      if (trade != null && trade.isNotEmpty) url += 'trade=${Uri.encodeComponent(trade)}&';
+    final params = <String, String>{
+      'userLat': userLat.toString(),
+      'userLon': userLon.toString(),
+      'k': k.toString(),
+    };
+    if (trade != null && trade.isNotEmpty) params['trade'] = trade;
 
-      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 2));
-      if (res.statusCode == 200) {
-        final Map<String, dynamic> data = jsonDecode(res.body);
-        final List<dynamic> results = data['results'] ?? [];
-        return results.map((e) => ProviderProfileModel.fromJson(e)).toList();
-      }
-    } catch (_) {}
-
-    // Mock KNN : tri par distance
-    final list = List<ProviderProfileModel>.from(mockProviders);
-    list.sort((a, b) => (a.distanceKm ?? 99).compareTo(b.distanceKm ?? 99));
-    return list.take(k).toList();
+    final uri = Uri.parse('$apiBaseUrl/providers/knn').replace(queryParameters: params);
+    final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Erreur KNN');
+    final Map<String, dynamic> data = jsonDecode(res.body);
+    final List<dynamic> results = data['results'] ?? [];
+    return results.map((e) => ProviderProfileModel.fromJson(e)).toList();
   }
 
-  /// Créer une demande de service
+  static Future<({ProviderProfileModel provider, List<ReviewModel> reviews})> getProviderDetail(
+      String providerId) async {
+    final res = await http
+        .get(Uri.parse('$apiBaseUrl/providers/$providerId'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Profil introuvable');
+    }
+    final data = jsonDecode(res.body);
+    final provider = ProviderProfileModel.fromJson(data['provider']);
+    final reviews = (data['reviews'] as List<dynamic>?)
+            ?.map((e) => ReviewModel.fromJson(e))
+            .toList() ??
+        [];
+    return (provider: provider, reviews: reviews);
+  }
+
+  static Future<Map<String, dynamic>> estimateTrip({
+    required double originLat,
+    required double originLon,
+    required double destLat,
+    required double destLon,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/geo/estimate-trip'),
+          headers: _headers,
+          body: jsonEncode({
+            'originLat': originLat,
+            'originLon': originLon,
+            'destLat': destLat,
+            'destLon': destLon,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Erreur estimation trajet');
+    return jsonDecode(res.body);
+  }
+
+  // ---------------------------------------------------------------------------
+  // PROFIL ARTISAN & PORTFOLIO (BDD)
+  // ---------------------------------------------------------------------------
+  static Future<ProviderProfileModel> updateProviderProfile({
+    String? publicName,
+    String? bio,
+    List<String>? trades,
+    String? casablancaDistrict,
+    bool? isAvailable,
+    double? indicativeHourlyRate,
+    int? experienceYears,
+    List<String>? languages,
+  }) async {
+    final res = await http
+        .patch(
+          Uri.parse('$apiBaseUrl/providers/profile'),
+          headers: _headers,
+          body: jsonEncode({
+            if (publicName != null) 'publicName': publicName,
+            if (bio != null) 'bio': bio,
+            if (trades != null) 'trades': trades,
+            if (casablancaDistrict != null) 'casablancaDistrict': casablancaDistrict,
+            if (isAvailable != null) 'isAvailable': isAvailable,
+            if (indicativeHourlyRate != null) 'indicativeHourlyRate': indicativeHourlyRate,
+            if (experienceYears != null) 'experienceYears': experienceYears,
+            if (languages != null) 'languages': languages,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Erreur mise à jour profil');
+    final updated = ProviderProfileModel.fromJson(jsonDecode(res.body));
+    currentProviderProfile = updated;
+    return updated;
+  }
+
+  static Future<ProviderProfileModel> addPortfolioItem({
+    required String title,
+    required String description,
+    required String imageUrl,
+    required String serviceCategory,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/providers/portfolio'),
+          headers: _headers,
+          body: jsonEncode({
+            'title': title,
+            'description': description,
+            'imageUrl': imageUrl,
+            'serviceCategory': serviceCategory,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      throw Exception('Erreur ajout portfolio');
+    }
+    final updated = ProviderProfileModel.fromJson(jsonDecode(res.body));
+    currentProviderProfile = updated;
+    return updated;
+  }
+
+  static Future<ProviderProfileModel> submitVerification({
+    required String cinNumber,
+    required String casablancaDistrict,
+    required List<String> trades,
+    required String bio,
+    required double hourlyRate,
+    String? cinRectoUrl,
+    String? cinVersoUrl,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/providers/verification'),
+          headers: _headers,
+          body: jsonEncode({
+            'cinNumber': cinNumber,
+            'casablancaDistrict': casablancaDistrict,
+            'trades': trades,
+            'bio': bio,
+            'hourlyRate': hourlyRate,
+            if (cinRectoUrl != null) 'cinRectoUrl': cinRectoUrl,
+            if (cinVersoUrl != null) 'cinVersoUrl': cinVersoUrl,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Erreur soumission CIN');
+    final data = jsonDecode(res.body);
+    final updated = ProviderProfileModel.fromJson(data['profile']);
+    currentProviderProfile = updated;
+    return updated;
+  }
+
+  // ---------------------------------------------------------------------------
+  // DEMANDES, DEVIS JUSTIFIÉS, RETARD, CHAT TEMPS RÉEL & AVIS (BDD)
+  // ---------------------------------------------------------------------------
   static Future<ServiceRequestModel> createRequest({
     required String providerId,
     required String title,
@@ -232,124 +476,209 @@ class ApiService {
     required String casablancaDistrict,
     required String exactAddress,
   }) async {
-    final newReq = ServiceRequestModel(
-      id: 'req_${DateTime.now().millisecondsSinceEpoch}',
-      clientId: 'usr_client_fatima',
-      providerId: providerId,
-      serviceCategory: serviceCategory,
-      title: title,
-      description: description,
-      displacementMode: displacementMode,
-      casablancaDistrict: casablancaDistrict,
-      exactAddress: exactAddress,
-      latitude: 33.5821,
-      longitude: -7.6366,
-      status: 'DRAFT_SENT',
-      scheduledAt: DateTime.now().add(const Duration(days: 1)).toIso8601String(),
-    );
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests'),
+          headers: _headers,
+          body: jsonEncode({
+            'providerId': providerId,
+            'title': title,
+            'description': description,
+            'serviceCategory': serviceCategory,
+            'displacementMode': displacementMode,
+            'casablancaDistrict': casablancaDistrict,
+            'exactAddress': exactAddress,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
 
-    mockRequests.insert(0, newReq);
-    return newReq;
-  }
-
-  /// Accepter un devis (fige les conditions et débloque l'adresse)
-  static Future<bool> acceptQuote(String requestId) async {
-    final idx = mockRequests.indexWhere((r) => r.id == requestId);
-    if (idx != -1) {
-      final req = mockRequests[idx];
-      mockRequests[idx] = ServiceRequestModel(
-        id: req.id,
-        clientId: req.clientId,
-        providerId: req.providerId,
-        serviceCategory: req.serviceCategory,
-        title: req.title,
-        description: req.description,
-        displacementMode: req.displacementMode,
-        casablancaDistrict: req.casablancaDistrict,
-        exactAddress: req.exactAddress,
-        latitude: req.latitude,
-        longitude: req.longitude,
-        status: 'ACCEPTED',
-        scheduledAt: req.scheduledAt,
-        latestQuote: req.latestQuote != null
-            ? QuoteModel(
-                id: req.latestQuote!.id,
-                requestId: req.latestQuote!.requestId,
-                version: req.latestQuote!.version,
-                laborPrice: req.latestQuote!.laborPrice,
-                travelPrice: req.latestQuote!.travelPrice,
-                materialCost: req.latestQuote!.materialCost,
-                totalPrice: req.latestQuote!.totalPrice,
-                estimatedDuration: req.latestQuote!.estimatedDuration,
-                notes: req.latestQuote!.notes,
-                status: 'ACCEPTED',
-              )
-            : null,
-      );
-      return true;
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Erreur création demande');
     }
-    return false;
+    return ServiceRequestModel.fromJson(jsonDecode(res.body));
   }
 
-  /// Émettre un devis par l'artisan
+  static Future<List<ServiceRequestModel>> getRequests() async {
+    final res = await http
+        .get(Uri.parse('$apiBaseUrl/requests'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      var message = res.body.trim();
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          message = decoded['error']?.toString() ?? message;
+        }
+      } catch (_) {
+        // Keep the response text so the UI can show useful server diagnostics.
+      }
+      throw Exception('HTTP ${res.statusCode}: ${message.isEmpty ? 'Erreur chargement demandes' : message}');
+    }
+    final List<dynamic> data = jsonDecode(res.body);
+    return data.map((e) => ServiceRequestModel.fromJson(e)).toList();
+  }
+
+  static Future<({
+    ServiceRequestModel request,
+    ProviderProfileModel? provider,
+    QuoteModel? latestQuote,
+    List<ChatMessageModel> messages,
+    String? clientName,
+  })> getRequestDetail(String requestId) async {
+    final res = await http
+        .get(Uri.parse('$apiBaseUrl/requests/$requestId'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw Exception('Erreur chargement détail demande');
+    final data = jsonDecode(res.body);
+
+    final req = ServiceRequestModel.fromJson(data['request']);
+    final provider = data['provider'] != null ? ProviderProfileModel.fromJson(data['provider']) : null;
+    final latestQuote = data['latestQuote'] != null ? QuoteModel.fromJson(data['latestQuote']) : null;
+    final messages = (data['messages'] as List<dynamic>?)
+            ?.map((e) => ChatMessageModel.fromJson(e))
+            .toList() ??
+        [];
+    final clientName = data['client']?['fullName']?.toString();
+
+    return (
+      request: req,
+      provider: provider,
+      latestQuote: latestQuote,
+      messages: messages,
+      clientName: clientName,
+    );
+  }
+
   static Future<QuoteModel> submitQuote({
     required String requestId,
     required double laborPrice,
     required double travelPrice,
     required double materialCost,
+    required List<MaterialItemModel> materialItems,
+    required String materialJustification,
     required String duration,
     required String notes,
   }) async {
-    final total = laborPrice + travelPrice + materialCost;
-    final quote = QuoteModel(
-      id: 'quote_${DateTime.now().millisecondsSinceEpoch}',
-      requestId: requestId,
-      version: 1,
-      laborPrice: laborPrice,
-      travelPrice: travelPrice,
-      materialCost: materialCost,
-      totalPrice: total,
-      estimatedDuration: duration,
-      notes: notes,
-      status: 'OFFERED',
-    );
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/quotes'),
+          headers: _headers,
+          body: jsonEncode({
+            'laborPrice': laborPrice,
+            'travelPrice': travelPrice,
+            'materialCost': materialCost,
+            'materialItems': materialItems.map((e) => e.toJson()).toList(),
+            'materialJustification': materialJustification,
+            'estimatedDuration': duration,
+            'notes': notes,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
 
-    final idx = mockRequests.indexWhere((r) => r.id == requestId);
-    if (idx != -1) {
-      final req = mockRequests[idx];
-      mockRequests[idx] = ServiceRequestModel(
-        id: req.id,
-        clientId: req.clientId,
-        providerId: req.providerId,
-        serviceCategory: req.serviceCategory,
-        title: req.title,
-        description: req.description,
-        displacementMode: req.displacementMode,
-        casablancaDistrict: req.casablancaDistrict,
-        exactAddress: req.exactAddress,
-        latitude: req.latitude,
-        longitude: req.longitude,
-        status: 'QUOTE_OFFERED',
-        scheduledAt: req.scheduledAt,
-        latestQuote: quote,
-      );
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Erreur envoi devis');
     }
-    return quote;
+    return QuoteModel.fromJson(jsonDecode(res.body));
   }
 
-  /// Envoyer un message dans le chat
-  static Future<ChatMessageModel> sendMessage(String requestId, String content, String senderRole) async {
-    final msg = ChatMessageModel(
-      id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
-      requestId: requestId,
-      senderId: senderRole == 'CLIENT' ? 'usr_client_fatima' : 'usr_artisan_brahim',
-      senderName: senderRole == 'CLIENT' ? 'Fatima Zahra' : 'Si Brahim El Idrissi',
-      senderRole: senderRole,
-      content: content,
-      createdAt: '${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}',
+  static Future<void> acceptQuote(String requestId) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/quotes/accept'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Erreur acceptation devis');
+    }
+  }
+
+  static Future<ServiceRequestModel> updateRequestStatus(String requestId, String newStatus,
+      {String? disputeReason}) async {
+    final res = await http
+        .patch(
+          Uri.parse('$apiBaseUrl/requests/$requestId/status'),
+          headers: _headers,
+          body: jsonEncode({
+            'newStatus': newStatus,
+            if (disputeReason != null) 'disputeReason': disputeReason,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Transition non autorisée');
+    }
+    return ServiceRequestModel.fromJson(jsonDecode(res.body));
+  }
+
+  static Future<void> declareDelay({
+    required String requestId,
+    required int delayMinutes,
+    required String reason,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/delay'),
+          headers: _headers,
+          body: jsonEncode({
+            'delayMinutes': delayMinutes,
+            'reason': reason,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Erreur déclaration retard');
+    }
+  }
+
+  static Future<ChatMessageModel> sendMessage(String requestId, String content, {String? attachmentUrl}) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/messages'),
+          headers: _headers,
+          body: jsonEncode({'content': content, if (attachmentUrl != null) 'attachmentUrl': attachmentUrl}),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      throw Exception('Erreur envoi message');
+    }
+    return ChatMessageModel.fromJson(jsonDecode(res.body));
+  }
+
+  static Future<void> submitReview({
+    required String requestId,
+    required int rating,
+    required String comment,
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/reviews'),
+          headers: _headers,
+          body: jsonEncode({'rating': rating, 'comment': comment}),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Erreur envoi avis');
+    }
+  }
+
+  /// Connexion Socket.IO temps réel pour une conversation de demande
+  static io.Socket connectRequestSocket(String requestId) {
+    final socket = io.io(
+      serverOrigin,
+      io.OptionBuilder()
+          .setTransports(['websocket'])
+          .setQuery({'requestId': requestId})
+          .disableAutoConnect()
+          .build(),
     );
-    mockMessages.add(msg);
-    return msg;
+    socket.connect();
+    return socket;
   }
 }
-

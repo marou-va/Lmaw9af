@@ -73,6 +73,11 @@ kafka.subscribe('lmaw9af.quotes.accepted', (event) => {
   io.to(`request_${requestId}`).emit('quote_accepted', event.data);
 });
 
+kafka.subscribe('lmaw9af.requests.delay_declared', (event) => {
+  const { requestId } = event.data;
+  io.to(`request_${requestId}`).emit('delay_declared', event.data);
+});
+
 server.listen(port, () => {
   console.log(`====================================================`);
   console.log(`🚀 Serveur Lmaw9af démarré sur http://localhost:${port}`);

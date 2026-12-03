@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Prendre des photos des travaux et des problèmes à réparer.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choisir des photos des travaux et des problèmes à réparer.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Enregistrer un message vocal pour expliquer une demande.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
