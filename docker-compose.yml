@@ -11,7 +11,7 @@ services:
       POSTGRES_USER: lmaw9af_user
       POSTGRES_PASSWORD: lmaw9af_secret_password
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/database/init_lmaw9af_postgis.sql:/docker-entrypoint-initdb.d/01_init.sql

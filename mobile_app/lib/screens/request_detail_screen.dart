@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:image_picker/image_picker.dart';
@@ -6,8 +7,10 @@ import 'package:record/record.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/location_service.dart';
 import '../i18n/app_localizations.dart';
 import '../theme/app_colors.dart';
+import '../widgets/casablanca_map_view.dart';
 
 class RequestDetailScreen extends StatefulWidget {
   final ServiceRequestModel request;
@@ -18,7 +21,8 @@ class RequestDetailScreen extends StatefulWidget {
   State<RequestDetailScreen> createState() => _RequestDetailScreenState();
 }
 
-class _RequestDetailScreenState extends State<RequestDetailScreen> {
+class _RequestDetailScreenState extends State<RequestDetailScreen>
+    with WidgetsBindingObserver {
   late ServiceRequestModel req;
   ProviderProfileModel? provider;
   QuoteModel? latestQuote;
@@ -32,14 +36,25 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
   final _imagePicker = ImagePicker();
   final _audioRecorder = AudioRecorder();
   io.Socket? _socket;
+  StreamSubscription<dynamic>? _positionSubscription;
+  List<LiveLocationModel> _liveLocations = [];
+  final Set<String> _sharingUserIds = {};
+  bool _isSharingLocation = false;
   bool _isRecording = false;
 
   bool get isProvider => ApiService.currentUser?.role == UserRole.provider;
   bool get isClient => ApiService.currentUser?.role == UserRole.client;
 
+  bool _isInCasablanca(double latitude, double longitude) =>
+      latitude >= 33.4 &&
+      latitude <= 33.8 &&
+      longitude >= -7.8 &&
+      longitude <= -7.3;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     req = widget.request;
     latestQuote = widget.request.latestQuote;
     _loadDetail();
@@ -62,16 +77,104 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     _socket?.on('quote_updated', (_) => _loadDetail());
     _socket?.on('quote_accepted', (_) => _loadDetail());
     _socket?.on('delay_declared', (_) => _loadDetail());
+    _socket?.on('location_snapshot', _handleLocationSnapshot);
+    _socket?.on('live_location_update', _handleLiveLocationUpdate);
+    _socket?.on('location_sharing_state', _handleSharingState);
+    _socket?.on('location_tracking_ended', (_) {
+      _positionSubscription?.cancel();
+      if (!mounted) return;
+      setState(() {
+        _isSharingLocation = false;
+        _sharingUserIds.clear();
+        _liveLocations.clear();
+      });
+    });
+    _socket?.on('location_error', (data) {
+      if (!mounted) return;
+      final message = data is Map ? data['message']?.toString() : null;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message ?? 'Erreur du partage de localisation.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    });
+  }
+
+  void _handleLocationSnapshot(dynamic data) {
+    if (data is! Map) return;
+    final rawLocations = data['locations'];
+    final rawSharingUsers = data['sharingUserIds'];
+    final locations = rawLocations is List
+        ? rawLocations
+              .whereType<Map>()
+              .map(
+                (item) =>
+                    LiveLocationModel.fromJson(Map<String, dynamic>.from(item)),
+              )
+              .toList()
+        : <LiveLocationModel>[];
+    if (!mounted) return;
+    setState(() {
+      _liveLocations = locations;
+      _sharingUserIds
+        ..clear()
+        ..addAll(
+          rawSharingUsers is List
+              ? rawSharingUsers.map((id) => id.toString())
+              : const [],
+        );
+      _isSharingLocation = _sharingUserIds.contains(ApiService.currentUser?.id);
+    });
+  }
+
+  void _handleLiveLocationUpdate(dynamic data) {
+    if (data is! Map) return;
+    final location = LiveLocationModel.fromJson(
+      Map<String, dynamic>.from(data),
+    );
+    if (!mounted) return;
+    setState(() {
+      _liveLocations.removeWhere((item) => item.userId == location.userId);
+      _liveLocations.add(location);
+    });
+  }
+
+  void _handleSharingState(dynamic data) {
+    if (data is! Map) return;
+    final userId = data['userId']?.toString();
+    if (userId == null) return;
+    final sharing = data['sharing'] == true;
+    if (!mounted) return;
+    setState(() {
+      if (sharing) {
+        _sharingUserIds.add(userId);
+      } else {
+        _sharingUserIds.remove(userId);
+        _liveLocations.removeWhere((location) => location.userId == userId);
+      }
+      if (userId == ApiService.currentUser?.id) _isSharingLocation = sharing;
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _socket?.emit('location_share_stop');
+    _positionSubscription?.cancel();
     _socket?.disconnect();
     _socket?.dispose();
     _msgController.dispose();
     _scrollController.dispose();
     _audioRecorder.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _isSharingLocation) {
+      unawaited(_stopLocationSharing());
+    }
   }
 
   Future<void> _loadDetail() async {
@@ -98,9 +201,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(AppI18n.isArabic
-              ? 'تم قبول الدوفي! السعر ثابت وتم كشف العنوان.'
-              : 'Devis accepté ! Prix figé et adresse exacte débloquée.'),
+          content: Text(
+            AppI18n.isArabic
+                ? 'تم قبول الدوفي! السعر ثابت وتم كشف العنوان.'
+                : 'Devis accepté ! Prix figé et adresse exacte débloquée.',
+          ),
           backgroundColor: AppColors.emerald,
         ),
       );
@@ -115,7 +220,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
 
   Future<void> _changeStatus(String newStatus, {String? disputeReason}) async {
     try {
-      await ApiService.updateRequestStatus(req.id, newStatus, disputeReason: disputeReason);
+      await ApiService.updateRequestStatus(
+        req.id,
+        newStatus,
+        disputeReason: disputeReason,
+      );
       await _loadDetail();
       if (newStatus == 'CLOSED_BY_CLIENT' && mounted) {
         _openReviewDialog();
@@ -129,6 +238,184 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     }
   }
 
+  Future<void> _startLocationSharing() async {
+    try {
+      await LocationService.ensureLocationPermission();
+      final current = await LocationService.getCurrentPosition(
+        throwOnError: true,
+      );
+      if (current == null) {
+        throw StateError('Impossible de récupérer votre position GPS.');
+      }
+      if (!_isInCasablanca(current.latitude, current.longitude)) {
+        throw StateError(
+          'Le suivi GPS est disponible uniquement à Casablanca.',
+        );
+      }
+      final socket = _socket;
+      if (socket == null || !socket.connected) {
+        throw StateError(
+          'La connexion temps réel n’est pas disponible. Réessayez dans un instant.',
+        );
+      }
+
+      socket.emit('location_share_start');
+      socket.emit('location_update', {
+        'latitude': current.latitude,
+        'longitude': current.longitude,
+      });
+      await _positionSubscription?.cancel();
+      _positionSubscription = LocationService.watchPosition().listen(
+        (position) {
+          if (!_isInCasablanca(position.latitude, position.longitude)) {
+            unawaited(_stopLocationSharing());
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Le suivi GPS est disponible uniquement à Casablanca.',
+                  ),
+                ),
+              );
+            }
+            return;
+          }
+          socket.emit('location_update', {
+            'latitude': position.latitude,
+            'longitude': position.longitude,
+          });
+        },
+        onError: (Object error) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Erreur GPS : $error'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        },
+      );
+      if (mounted) setState(() => _isSharingLocation = true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _stopLocationSharing() async {
+    await _positionSubscription?.cancel();
+    _positionSubscription = null;
+    _socket?.emit('location_share_stop');
+    if (mounted) {
+      setState(() {
+        _isSharingLocation = false;
+        _liveLocations.removeWhere(
+          (location) => location.userId == ApiService.currentUser?.id,
+        );
+        _sharingUserIds.remove(ApiService.currentUser?.id);
+      });
+    }
+  }
+
+  Future<bool> _askForTravelOutcome() async {
+    final priceController = TextEditingController();
+    final minutesController = TextEditingController();
+    final priceRequired = req.displacementMode == 'MODE_B_PROVIDER_MOVES';
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(AppI18n.travelOutcomeTitle),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(AppI18n.travelOutcomeDescription),
+            if (priceRequired)
+              TextField(
+                controller: priceController,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: AppI18n.actualTravelPrice,
+                ),
+              ),
+            TextField(
+              controller: minutesController,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: AppI18n.actualTravelMinutes,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(AppI18n.continueWithoutOutcome),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final minutes = int.tryParse(minutesController.text.trim());
+              final price = priceRequired
+                  ? double.tryParse(priceController.text.trim())
+                  : 0.0;
+              if (minutes == null ||
+                  minutes < 1 ||
+                  (priceRequired && (price == null || price < 0))) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(AppI18n.invalidTravelOutcome)),
+                );
+                return;
+              }
+              try {
+                await ApiService.submitTravelOutcome(
+                  requestId: req.id,
+                  actualTravelPrice: price ?? 0,
+                  actualTravelMinutes: minutes,
+                );
+                if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(e.toString()),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              }
+            },
+            child: Text(AppI18n.saveOutcome),
+          ),
+        ],
+      ),
+    );
+    priceController.dispose();
+    minutesController.dispose();
+    return result ?? false;
+  }
+
+  Future<void> _finishWork() async {
+    if (req.displacementMode == 'MODE_B_PROVIDER_MOVES' &&
+        req.travelOutcome == null) {
+      if (!await _askForTravelOutcome()) return;
+    }
+    await _changeStatus('COMPLETED_BY_PROVIDER');
+  }
+
+  Future<void> _closeWork() async {
+    if (req.displacementMode == 'MODE_A_CLIENT_MOVES' &&
+        req.travelOutcome == null) {
+      if (!await _askForTravelOutcome()) return;
+    }
+    await _changeStatus('CLOSED_BY_CLIENT');
+  }
+
   Future<void> _reportDispute() async {
     final reason = TextEditingController();
     final confirmed = await showDialog<bool>(
@@ -139,14 +426,28 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Un litige signale un désaccord sur la demande ou la prestation et demande un examen par l’équipe.'),
+            const Text(
+              'Un litige signale un désaccord sur la demande ou la prestation et demande un examen par l’équipe.',
+            ),
             const SizedBox(height: 12),
-            TextField(controller: reason, maxLines: 3, decoration: const InputDecoration(labelText: 'Expliquez le problème')),
+            TextField(
+              controller: reason,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Expliquez le problème',
+              ),
+            ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Annuler')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Envoyer le signalement')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Envoyer le signalement'),
+          ),
         ],
       ),
     );
@@ -156,14 +457,21 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     reason.dispose();
   }
 
-  Future<void> _sendMessage({String? attachmentUrl, String? attachmentText}) async {
+  Future<void> _sendMessage({
+    String? attachmentUrl,
+    String? attachmentText,
+  }) async {
     final text = _msgController.text.trim();
     final content = text.isNotEmpty ? text : (attachmentText ?? '');
     if ((content.isEmpty && attachmentUrl == null) || isSendingMsg) return;
     if (text.isNotEmpty) _msgController.clear();
     setState(() => isSendingMsg = true);
     try {
-      final sent = await ApiService.sendMessage(req.id, content, attachmentUrl: attachmentUrl);
+      final sent = await ApiService.sendMessage(
+        req.id,
+        content,
+        attachmentUrl: attachmentUrl,
+      );
       if (!mounted) return;
       if (!messages.any((m) => m.id == sent.id)) {
         setState(() => messages.add(sent));
@@ -183,25 +491,46 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
       builder: (context) => SafeArea(
-        child: Wrap(children: [
-          ListTile(leading: const Icon(Icons.photo_camera_outlined), title: const Text('Prendre une photo'), onTap: () => Navigator.pop(context, ImageSource.camera)),
-          ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Choisir dans la galerie'), onTap: () => Navigator.pop(context, ImageSource.gallery)),
-        ]),
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Prendre une photo'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choisir dans la galerie'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
       ),
     );
     if (source == null) return;
-    final image = await _imagePicker.pickImage(source: source, imageQuality: 82);
+    final image = await _imagePicker.pickImage(
+      source: source,
+      imageQuality: 82,
+    );
     if (image == null) return;
     try {
       final ext = image.name.split('.').last.toLowerCase();
       final url = await ApiService.uploadMedia(
         bytes: await image.readAsBytes(),
         filename: image.name,
-        mimeType: ext == 'png' ? 'image/png' : (ext == 'webp' ? 'image/webp' : 'image/jpeg'),
+        mimeType: ext == 'png'
+            ? 'image/png'
+            : (ext == 'webp' ? 'image/webp' : 'image/jpeg'),
       );
-      await _sendMessage(attachmentUrl: url, attachmentText: 'Photo du problème');
+      await _sendMessage(
+        attachmentUrl: url,
+        attachmentText: 'Photo du problème',
+      );
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
     }
   }
 
@@ -219,34 +548,88 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
         );
         await _sendMessage(attachmentUrl: url, attachmentText: 'Message vocal');
       } catch (e) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+        if (mounted)
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
       return;
     }
     try {
       if (!await _audioRecorder.hasPermission()) {
-        throw Exception('Autorisez l’accès au microphone pour enregistrer un message vocal.');
+        throw Exception(
+          'Autorisez l’accès au microphone pour enregistrer un message vocal.',
+        );
       }
-      final path = '${Directory.systemTemp.path}${Platform.pathSeparator}lmaw9af-${DateTime.now().millisecondsSinceEpoch}.m4a';
-      await _audioRecorder.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: path);
+      final path =
+          '${Directory.systemTemp.path}${Platform.pathSeparator}lmaw9af-${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _audioRecorder.start(
+        const RecordConfig(encoder: AudioEncoder.aacLc),
+        path: path,
+      );
       if (mounted) setState(() => _isRecording = true);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
     }
   }
 
   // Modal Artisan : Émettre un Devis avec justification détaillée des achats
-  void _openQuoteBuilderDialog() {
-    final laborCtrl = TextEditingController(text: latestQuote?.laborPrice.toStringAsFixed(0) ?? '');
+  Future<void> _openQuoteBuilderDialog() async {
     final bool travelAllowed = req.displacementMode == 'MODE_B_PROVIDER_MOVES';
-    final travelCtrl = TextEditingController(
-      text: travelAllowed ? (latestQuote?.travelPrice.toStringAsFixed(0) ?? '') : '0',
+    Map<String, dynamic> recommendation = {};
+    if (travelAllowed) {
+      try {
+        recommendation = await ApiService.getQuoteRecommendation(req.id);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Recommandation indisponible : $e'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+      }
+    }
+    if (!mounted) return;
+    final recommendedTravelPrice =
+        (recommendation['travelPrice'] as num?)?.toDouble() ?? 0;
+    final recommendedTravelMinutes =
+        (recommendation['estimatedTravelMinutes'] as num?)?.toInt() ?? 0;
+    final laborCtrl = TextEditingController(
+      text: latestQuote?.laborPrice.toStringAsFixed(0) ?? '',
     );
-    final durationCtrl = TextEditingController(text: latestQuote?.estimatedDuration ?? '');
+    final travelCtrl = TextEditingController(
+      text: travelAllowed
+          ? (latestQuote == null || latestQuote!.travelPriceRecommended
+                ? ''
+                : latestQuote!.travelPrice.toStringAsFixed(0))
+          : '0',
+    );
+    final travelMinutesCtrl = TextEditingController(
+      text:
+          latestQuote != null &&
+              latestQuote!.estimatedTravelMinutes > 0 &&
+              !latestQuote!.estimatedTravelMinutesRecommended
+          ? latestQuote!.estimatedTravelMinutes.toString()
+          : '',
+    );
+    final durationCtrl = TextEditingController(
+      text: latestQuote == null || latestQuote!.estimatedDurationRecommended
+          ? ''
+          : latestQuote!.estimatedDuration,
+    );
     final notesCtrl = TextEditingController(text: latestQuote?.notes ?? '');
-    final justifCtrl = TextEditingController(text: latestQuote?.materialJustification ?? '');
+    final justifCtrl = TextEditingController(
+      text: latestQuote?.materialJustification ?? '',
+    );
 
-    final List<MaterialItemModel> items = List.from(latestQuote?.materialItems ?? []);
+    final List<MaterialItemModel> items = List.from(
+      latestQuote?.materialItems ?? [],
+    );
     final itemNameCtrl = TextEditingController();
     final itemQtyCtrl = TextEditingController(text: '1');
     final itemPriceCtrl = TextEditingController();
@@ -258,12 +641,16 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
         builder: (ctx, setDialogState) {
           final matTotal = items.fold<double>(0, (s, e) => s + e.total);
           final laborVal = double.tryParse(laborCtrl.text) ?? 0;
-          final travelVal = travelAllowed ? (double.tryParse(travelCtrl.text) ?? 0) : 0.0;
+          final travelVal = travelAllowed
+              ? (double.tryParse(travelCtrl.text) ?? recommendedTravelPrice)
+              : 0.0;
           final grandTotal = laborVal + travelVal + matTotal;
 
           return AlertDialog(
             title: Text(
-              AppI18n.isArabic ? 'إعداد الدوفي وتبرير المشتريات' : 'Émettre le Devis & Justifier les Achats',
+              AppI18n.isArabic
+                  ? 'إعداد الدوفي وتبرير المشتريات'
+                  : 'Émettre le Devis & Justifier les Achats',
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
             ),
             content: SizedBox(
@@ -277,7 +664,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                       controller: laborCtrl,
                       keyboardType: TextInputType.number,
                       onChanged: (_) => setDialogState(() {}),
-                      decoration: InputDecoration(labelText: '${AppI18n.laborCost} (MAD)', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: '${AppI18n.laborCost} (MAD)',
+                        isDense: true,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     TextField(
@@ -288,8 +678,28 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                       decoration: InputDecoration(
                         labelText: '${AppI18n.travelCost} (MAD)',
                         helperText: travelAllowed
-                            ? 'Mode B : Déplacement chez le client'
+                            ? AppI18n.travelPriceRecommendationHint(
+                                recommendedTravelPrice.round(),
+                              )
+                            : AppI18n.isArabic
+                            ? '0 درهم إلزامي (الخيار أ / بدون تنقل)'
                             : '0 MAD imposé (Mode A / Sans déplacement)',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: travelMinutesCtrl,
+                      enabled: req.displacementMode != 'NO_TRAVEL',
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: InputDecoration(
+                        labelText: AppI18n.estimatedTravelDuration,
+                        helperText: req.displacementMode == 'NO_TRAVEL'
+                            ? AppI18n.noTravelDurationHint
+                            : AppI18n.travelTimeRecommendationHint(
+                                recommendedTravelMinutes,
+                              ),
                         isDense: true,
                       ),
                     ),
@@ -297,7 +707,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
 
                     Text(
                       AppI18n.materialJustificationTitle,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: AppColors.emeraldText),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: AppColors.emeraldText,
+                      ),
                     ),
                     const SizedBox(height: 6),
 
@@ -307,7 +721,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                       final it = entry.value;
                       return Container(
                         margin: const EdgeInsets.only(bottom: 4),
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
                           color: AppColors.slate50,
                           borderRadius: BorderRadius.circular(8),
@@ -319,15 +736,38 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('${it.name} (x${it.quantity})', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                  Text(
+                                    '${it.name} (x${it.quantity})',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
                                   if (it.receiptNote.isNotEmpty)
-                                    Text(it.receiptNote, style: const TextStyle(fontSize: 10, color: AppColors.slate500)),
+                                    Text(
+                                      it.receiptNote,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        color: AppColors.slate500,
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
-                            Text('${it.total.toInt()} MAD', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.emerald)),
+                            Text(
+                              '${it.total.toInt()} MAD',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.emerald,
+                              ),
+                            ),
                             IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 16,
+                                color: Colors.red,
+                              ),
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(),
                               onPressed: () {
@@ -346,7 +786,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                           flex: 2,
                           child: TextField(
                             controller: itemNameCtrl,
-                            decoration: const InputDecoration(hintText: 'Pièce / Achat', isDense: true),
+                            decoration: const InputDecoration(
+                              hintText: 'Pièce / Achat',
+                              isDense: true,
+                            ),
                             style: const TextStyle(fontSize: 12),
                           ),
                         ),
@@ -355,7 +798,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                           child: TextField(
                             controller: itemQtyCtrl,
                             keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(hintText: 'Qté', isDense: true),
+                            decoration: const InputDecoration(
+                              hintText: 'Qté',
+                              isDense: true,
+                            ),
                             style: const TextStyle(fontSize: 12),
                           ),
                         ),
@@ -364,7 +810,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                           child: TextField(
                             controller: itemPriceCtrl,
                             keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(hintText: 'MAD', isDense: true),
+                            decoration: const InputDecoration(
+                              hintText: 'MAD',
+                              isDense: true,
+                            ),
                             style: const TextStyle(fontSize: 12),
                           ),
                         ),
@@ -376,26 +825,36 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                         Expanded(
                           child: TextField(
                             controller: itemReceiptCtrl,
-                            decoration: const InputDecoration(hintText: 'Justificatif (ex: Quincaillerie, facture)', isDense: true),
+                            decoration: const InputDecoration(
+                              hintText:
+                                  'Justificatif (ex: Quincaillerie, facture)',
+                              isDense: true,
+                            ),
                             style: const TextStyle(fontSize: 11),
                           ),
                         ),
                         IconButton(
-                          icon: const Icon(Icons.add_circle, color: AppColors.emerald),
+                          icon: const Icon(
+                            Icons.add_circle,
+                            color: AppColors.emerald,
+                          ),
                           onPressed: () {
                             final name = itemNameCtrl.text.trim();
                             final qty = int.tryParse(itemQtyCtrl.text) ?? 1;
-                            final price = double.tryParse(itemPriceCtrl.text) ?? 0;
+                            final price =
+                                double.tryParse(itemPriceCtrl.text) ?? 0;
                             if (name.isEmpty) return;
                             setDialogState(() {
-                              items.add(MaterialItemModel(
-                                id: 'mat_${DateTime.now().millisecondsSinceEpoch}',
-                                name: name,
-                                quantity: qty,
-                                unitPrice: price,
-                                total: qty * price,
-                                receiptNote: itemReceiptCtrl.text.trim(),
-                              ));
+                              items.add(
+                                MaterialItemModel(
+                                  id: 'mat_${DateTime.now().millisecondsSinceEpoch}',
+                                  name: name,
+                                  quantity: qty,
+                                  unitPrice: price,
+                                  total: qty * price,
+                                  receiptNote: itemReceiptCtrl.text.trim(),
+                                ),
+                              );
                               itemNameCtrl.clear();
                               itemPriceCtrl.clear();
                               itemReceiptCtrl.clear();
@@ -408,30 +867,59 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                     const SizedBox(height: 8),
                     TextField(
                       controller: justifCtrl,
-                      decoration: const InputDecoration(labelText: 'Note justification achats (ticket, garantie...)', isDense: true),
+                      decoration: const InputDecoration(
+                        labelText:
+                            'Note justification achats (ticket, garantie...)',
+                        isDense: true,
+                      ),
                       style: const TextStyle(fontSize: 12),
                     ),
                     const SizedBox(height: 8),
                     TextField(
                       controller: durationCtrl,
-                      decoration: const InputDecoration(labelText: 'Durée estimée', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: AppI18n.estimatedWorkDuration,
+                        helperText: durationCtrl.text.trim().isEmpty
+                            ? AppI18n.estimatedWorkDurationHint
+                            : null,
+                        isDense: true,
+                      ),
                       style: const TextStyle(fontSize: 12),
                     ),
                     const SizedBox(height: 8),
                     TextField(
                       controller: notesCtrl,
-                      decoration: const InputDecoration(labelText: 'Notes générales', isDense: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Notes générales',
+                        isDense: true,
+                      ),
                       style: const TextStyle(fontSize: 12),
                     ),
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(color: AppColors.emeraldBg, borderRadius: BorderRadius.circular(10)),
+                      decoration: BoxDecoration(
+                        color: AppColors.emeraldBg,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('TOTAL FIGÉ :', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                          Text('${grandTotal.toInt()} MAD', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.emerald)),
+                          const Text(
+                            'TOTAL FIGÉ :',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            '${grandTotal.toInt()} MAD',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 16,
+                              color: AppColors.emerald,
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -440,16 +928,27 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
               ),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: Text(AppI18n.isArabic ? 'إلغاء' : 'Annuler')),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(AppI18n.isArabic ? 'إلغاء' : 'Annuler'),
+              ),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: AppColors.emerald, foregroundColor: Colors.white),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.emerald,
+                  foregroundColor: Colors.white,
+                ),
                 onPressed: () async {
                   Navigator.pop(ctx);
                   try {
                     await ApiService.submitQuote(
                       requestId: req.id,
                       laborPrice: laborVal,
-                      travelPrice: travelVal,
+                      travelPrice: travelAllowed
+                          ? double.tryParse(travelCtrl.text.trim())
+                          : 0,
+                      estimatedTravelMinutes: int.tryParse(
+                        travelMinutesCtrl.text.trim(),
+                      ),
                       materialCost: matTotal,
                       materialItems: items,
                       materialJustification: justifCtrl.text.trim(),
@@ -460,12 +959,17 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                   } catch (e) {
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+                        SnackBar(
+                          content: Text(e.toString()),
+                          backgroundColor: Colors.red,
+                        ),
                       );
                     }
                   }
                 },
-                child: Text(AppI18n.isArabic ? 'إرسال الدوفي' : 'Envoyer le devis'),
+                child: Text(
+                  AppI18n.isArabic ? 'إرسال الدوفي' : 'Envoyer le devis',
+                ),
               ),
             ],
           );
@@ -483,12 +987,19 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(AppI18n.declareDelayBtn, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          title: Text(
+            AppI18n.declareDelayBtn,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(AppI18n.isArabic ? 'مدة التأخير المتوقعة :' : 'Durée estimée du retard :'),
+              Text(
+                AppI18n.isArabic
+                    ? 'مدة التأخير المتوقعة :'
+                    : 'Durée estimée du retard :',
+              ),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -497,7 +1008,8 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                     label: Text('+$m min'),
                     selected: selectedMinutes == m,
                     selectedColor: AppColors.amberBg,
-                    onSelected: (_) => setDialogState(() => selectedMinutes = m),
+                    onSelected: (_) =>
+                        setDialogState(() => selectedMinutes = m),
                   );
                 }).toList(),
               ),
@@ -505,16 +1017,24 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
               TextField(
                 controller: reasonCtrl,
                 decoration: InputDecoration(
-                  labelText: AppI18n.isArabic ? 'سبب التأخير' : 'Motif du retard',
+                  labelText: AppI18n.isArabic
+                      ? 'سبب التأخير'
+                      : 'Motif du retard',
                   border: const OutlineInputBorder(),
                 ),
               ),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Annuler'),
+            ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.amber, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.amber,
+                foregroundColor: Colors.white,
+              ),
               onPressed: () async {
                 Navigator.pop(ctx);
                 try {
@@ -527,12 +1047,17 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                 } catch (e) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+                      SnackBar(
+                        content: Text(e.toString()),
+                        backgroundColor: Colors.red,
+                      ),
                     );
                   }
                 }
               },
-              child: Text(AppI18n.isArabic ? 'إرسال التنبيه' : 'Prévenir le client'),
+              child: Text(
+                AppI18n.isArabic ? 'إرسال التنبيه' : 'Prévenir le client',
+              ),
             ),
           ],
         ),
@@ -549,7 +1074,9 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(AppI18n.isArabic ? 'تقييم المعلم' : 'Évaluer la prestation'),
+          title: Text(
+            AppI18n.isArabic ? 'تقييم المعلم' : 'Évaluer la prestation',
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -571,16 +1098,24 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                 controller: commentCtrl,
                 maxLines: 3,
                 decoration: InputDecoration(
-                  hintText: AppI18n.isArabic ? 'شاركنا تجربتك...' : 'Votre avis sur le travail réalisé...',
+                  hintText: AppI18n.isArabic
+                      ? 'شاركنا تجربتك...'
+                      : 'Votre avis sur le travail réalisé...',
                   border: const OutlineInputBorder(),
                 ),
               ),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Plus tard')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Plus tard'),
+            ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.emerald, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.emerald,
+                foregroundColor: Colors.white,
+              ),
               onPressed: () async {
                 Navigator.pop(ctx);
                 await ApiService.submitReview(
@@ -590,7 +1125,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                 );
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Merci pour votre avis !'), backgroundColor: AppColors.emerald),
+                    const SnackBar(
+                      content: Text('Merci pour votre avis !'),
+                      backgroundColor: AppColors.emerald,
+                    ),
                   );
                 }
               },
@@ -613,7 +1151,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
           elevation: 0.5,
           title: Text(
             req.title,
-            style: const TextStyle(color: AppColors.slate900, fontSize: 15, fontWeight: FontWeight.bold),
+            style: const TextStyle(
+              color: AppColors.slate900,
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+            ),
           ),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back, color: AppColors.slate900),
@@ -627,7 +1169,9 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
           ],
         ),
         body: isLoading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.emerald))
+            ? const Center(
+                child: CircularProgressIndicator(color: AppColors.emerald),
+              )
             : Column(
                 children: [
                   Expanded(
@@ -644,23 +1188,38 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                               decoration: BoxDecoration(
                                 color: AppColors.amberBg,
                                 borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: AppColors.amber, width: 1.3),
+                                border: Border.all(
+                                  color: AppColors.amber,
+                                  width: 1.3,
+                                ),
                               ),
                               child: Row(
                                 children: [
-                                  const Icon(Icons.access_time_filled, color: AppColors.amber, size: 24),
+                                  const Icon(
+                                    Icons.access_time_filled,
+                                    color: AppColors.amber,
+                                    size: 24,
+                                  ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
                                         Text(
                                           '${AppI18n.delayAlertTitle} (+${req.delayInfo!.delayMinutes} min)',
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.amberText),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13,
+                                            color: AppColors.amberText,
+                                          ),
                                         ),
                                         Text(
                                           req.delayInfo!.reason,
-                                          style: const TextStyle(fontSize: 12, color: AppColors.amberText),
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.amberText,
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -682,39 +1241,63 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
                                   children: [
                                     Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          AppI18n.isArabic ? 'الحالة الحالية' : 'Statut actuel',
-                                          style: const TextStyle(color: AppColors.slate500, fontSize: 11),
+                                          AppI18n.isArabic
+                                              ? 'الحالة الحالية'
+                                              : 'Statut actuel',
+                                          style: const TextStyle(
+                                            color: AppColors.slate500,
+                                            fontSize: 11,
+                                          ),
                                         ),
                                         Text(
                                           AppI18n.translateStatus(req.status),
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.emerald),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                            color: AppColors.emerald,
+                                          ),
                                         ),
                                       ],
                                     ),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
                                       decoration: BoxDecoration(
-                                        color: req.isAddressUnlocked ? AppColors.emeraldBg : AppColors.amberBg,
+                                        color: req.isAddressUnlocked
+                                            ? AppColors.emeraldBg
+                                            : AppColors.amberBg,
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Row(
                                         children: [
                                           Icon(
-                                            req.isAddressUnlocked ? Icons.lock_open : Icons.lock,
-                                            color: req.isAddressUnlocked ? AppColors.emerald : AppColors.amber,
+                                            req.isAddressUnlocked
+                                                ? Icons.lock_open
+                                                : Icons.lock,
+                                            color: req.isAddressUnlocked
+                                                ? AppColors.emerald
+                                                : AppColors.amber,
                                             size: 14,
                                           ),
                                           const SizedBox(width: 4),
                                           Text(
-                                            req.isAddressUnlocked ? AppI18n.addressUnlocked : 'Adresse masquée',
+                                            req.isAddressUnlocked
+                                                ? AppI18n.addressUnlocked
+                                                : 'Adresse masquée',
                                             style: TextStyle(
-                                              color: req.isAddressUnlocked ? AppColors.emeraldText : AppColors.amberText,
+                                              color: req.isAddressUnlocked
+                                                  ? AppColors.emeraldText
+                                                  : AppColors.amberText,
                                               fontSize: 11,
                                               fontWeight: FontWeight.bold,
                                             ),
@@ -727,7 +1310,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                 const Divider(height: 18),
                                 Text(
                                   req.description,
-                                  style: const TextStyle(color: AppColors.slate700, fontSize: 12),
+                                  style: const TextStyle(
+                                    color: AppColors.slate700,
+                                    fontSize: 12,
+                                  ),
                                 ),
                                 const SizedBox(height: 8),
                                 Container(
@@ -737,8 +1323,13 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                   child: Text(
-                                    AppI18n.getDisplacementExplanation(req.displacementMode),
-                                    style: const TextStyle(color: AppColors.slate700, fontSize: 11),
+                                    AppI18n.getDisplacementExplanation(
+                                      req.displacementMode,
+                                    ),
+                                    style: const TextStyle(
+                                      color: AppColors.slate700,
+                                      fontSize: 11,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -753,33 +1344,57 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                               decoration: BoxDecoration(
                                 color: Colors.white,
                                 borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: AppColors.emerald.withValues(alpha: 0.4), width: 1.5),
+                                border: Border.all(
+                                  color: AppColors.emerald.withValues(
+                                    alpha: 0.4,
+                                  ),
+                                  width: 1.5,
+                                ),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
                                       Row(
                                         children: [
-                                          const Icon(Icons.receipt_long, color: AppColors.emerald, size: 20),
+                                          const Icon(
+                                            Icons.receipt_long,
+                                            color: AppColors.emerald,
+                                            size: 20,
+                                          ),
                                           const SizedBox(width: 6),
                                           Text(
                                             '${AppI18n.quoteTitle} (v${latestQuote!.version})',
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 14,
+                                            ),
                                           ),
                                         ],
                                       ),
                                       Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
                                         decoration: BoxDecoration(
                                           color: AppColors.emeraldBg,
-                                          borderRadius: BorderRadius.circular(6),
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
                                         ),
                                         child: Text(
-                                          AppI18n.translateQuoteStatus(latestQuote!.status),
-                                          style: const TextStyle(color: AppColors.emeraldText, fontSize: 11, fontWeight: FontWeight.bold),
+                                          AppI18n.translateQuoteStatus(
+                                            latestQuote!.status,
+                                          ),
+                                          style: const TextStyle(
+                                            color: AppColors.emeraldText,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -787,61 +1402,106 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                   const Divider(height: 20),
 
                                   Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceAround,
                                     children: [
-                                      _buildPriceCol(AppI18n.laborCost, '${latestQuote!.laborPrice.toInt()} MAD'),
-                                      _buildPriceCol(AppI18n.travelCost, '${latestQuote!.travelPrice.toInt()} MAD'),
-                                      _buildPriceCol(AppI18n.materialsCost, '${latestQuote!.materialCost.toInt()} MAD'),
+                                      _buildPriceCol(
+                                        AppI18n.laborCost,
+                                        '${latestQuote!.laborPrice.toInt()} MAD',
+                                      ),
+                                      _buildPriceCol(
+                                        AppI18n.travelCost,
+                                        '${latestQuote!.travelPrice.toInt()} MAD',
+                                      ),
+                                      _buildPriceCol(
+                                        AppI18n.materialsCost,
+                                        '${latestQuote!.materialCost.toInt()} MAD',
+                                      ),
                                     ],
                                   ),
 
                                   // Détail justifié des achats de pièces
-                                  if (latestQuote!.materialItems.isNotEmpty) ...[
+                                  if (latestQuote!
+                                      .materialItems
+                                      .isNotEmpty) ...[
                                     const SizedBox(height: 12),
                                     Text(
                                       AppI18n.materialJustificationTitle,
-                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: AppColors.slate800),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12,
+                                        color: AppColors.slate800,
+                                      ),
                                     ),
                                     const SizedBox(height: 6),
-                                    ...latestQuote!.materialItems.map((item) => Container(
-                                          margin: const EdgeInsets.only(bottom: 4),
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.slate50,
-                                            borderRadius: BorderRadius.circular(8),
+                                    ...latestQuote!.materialItems.map(
+                                      (item) => Container(
+                                        margin: const EdgeInsets.only(
+                                          bottom: 4,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.slate50,
+                                          borderRadius: BorderRadius.circular(
+                                            8,
                                           ),
-                                          child: Row(
-                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              Expanded(
-                                                child: Column(
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      '${item.name} × ${item.quantity}',
-                                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        ),
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    '${item.name} × ${item.quantity}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w600,
                                                     ),
-                                                    if (item.receiptNote.isNotEmpty)
-                                                      Text(
-                                                        '🧾 ${item.receiptNote}',
-                                                        style: const TextStyle(fontSize: 10, color: AppColors.slate500),
+                                                  ),
+                                                  if (item
+                                                      .receiptNote
+                                                      .isNotEmpty)
+                                                    Text(
+                                                      '🧾 ${item.receiptNote}',
+                                                      style: const TextStyle(
+                                                        fontSize: 10,
+                                                        color:
+                                                            AppColors.slate500,
                                                       ),
-                                                  ],
-                                                ),
+                                                    ),
+                                                ],
                                               ),
-                                              Text(
-                                                '${item.total.toInt()} MAD',
-                                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                            ),
+                                            Text(
+                                              '${item.total.toInt()} MAD',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
                                               ),
-                                            ],
-                                          ),
-                                        )),
-                                    if (latestQuote!.materialJustification.isNotEmpty)
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    if (latestQuote!
+                                        .materialJustification
+                                        .isNotEmpty)
                                       Padding(
                                         padding: const EdgeInsets.only(top: 4),
                                         child: Text(
                                           'ℹ️ ${latestQuote!.materialJustification}',
-                                          style: const TextStyle(fontSize: 11, color: AppColors.emeraldText),
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: AppColors.emeraldText,
+                                          ),
                                         ),
                                       ),
                                   ],
@@ -854,15 +1514,24 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                       borderRadius: BorderRadius.circular(10),
                                     ),
                                     child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
                                       children: [
                                         Text(
                                           AppI18n.totalCash,
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.emeraldText),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13,
+                                            color: AppColors.emeraldText,
+                                          ),
                                         ),
                                         Text(
                                           '${latestQuote!.totalPrice.toInt()} MAD',
-                                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: AppColors.emerald),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 18,
+                                            color: AppColors.emerald,
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -870,11 +1539,32 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                   const SizedBox(height: 8),
 
                                   Text(
-                                    'Durée : ${latestQuote!.estimatedDuration} • ${latestQuote!.notes}',
-                                    style: const TextStyle(color: AppColors.slate600, fontSize: 11, fontStyle: FontStyle.italic),
+                                    'Intervention : ${latestQuote!.estimatedDuration}'
+                                    '${req.displacementMode == 'NO_TRAVEL' ? '' : ' • Trajet estimé : ${latestQuote!.estimatedTravelMinutes} min'}'
+                                    '${latestQuote!.notes.isEmpty ? '' : ' • ${latestQuote!.notes}'}',
+                                    style: const TextStyle(
+                                      color: AppColors.slate600,
+                                      fontSize: 11,
+                                      fontStyle: FontStyle.italic,
+                                    ),
                                   ),
+                                  if (latestQuote!.travelPriceRecommended ||
+                                      latestQuote!
+                                          .estimatedTravelMinutesRecommended ||
+                                      latestQuote!.estimatedDurationRecommended)
+                                    Padding(
+                                      padding: EdgeInsets.only(top: 5),
+                                      child: Text(
+                                        AppI18n.systemRecommendationHint,
+                                        style: TextStyle(
+                                          color: AppColors.emeraldText,
+                                          fontSize: 10,
+                                        ),
+                                      ),
+                                    ),
 
-                                  if (isClient && latestQuote!.status == 'OFFERED') ...[
+                                  if (isClient &&
+                                      latestQuote!.status == 'OFFERED') ...[
                                     const SizedBox(height: 12),
                                     SizedBox(
                                       width: double.infinity,
@@ -882,12 +1572,22 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                         style: ElevatedButton.styleFrom(
                                           backgroundColor: AppColors.emerald,
                                           foregroundColor: Colors.white,
-                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                          ),
                                         ),
-                                        icon: const Icon(Icons.check_circle, size: 16),
+                                        icon: const Icon(
+                                          Icons.check_circle,
+                                          size: 16,
+                                        ),
                                         label: Text(
                                           AppI18n.acceptQuote,
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13,
+                                          ),
                                         ),
                                         onPressed: _acceptQuote,
                                       ),
@@ -904,46 +1604,103 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                             spacing: 8,
                             runSpacing: 8,
                             children: [
-                              if (isProvider && !['CLOSED_BY_CLIENT', 'CANCELLED'].contains(req.status))
+                              if (isProvider &&
+                                  ![
+                                    'CLOSED_BY_CLIENT',
+                                    'CANCELLED',
+                                  ].contains(req.status))
                                 ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.emerald, foregroundColor: Colors.white),
-                                  icon: const Icon(Icons.calculate_outlined, size: 16),
-                                  label: Text(AppI18n.isArabic ? 'تقديم / تعديل الدوفي' : 'Émettre / Modifier Devis', style: const TextStyle(fontSize: 12)),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.emerald,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.calculate_outlined,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    AppI18n.isArabic
+                                        ? 'تقديم / تعديل الدوفي'
+                                        : 'Émettre / Modifier Devis',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                   onPressed: _openQuoteBuilderDialog,
                                 ),
-                              if (isProvider && ['ACCEPTED', 'IN_PROGRESS'].contains(req.status))
+                              if (isProvider &&
+                                  [
+                                    'ACCEPTED',
+                                    'IN_PROGRESS',
+                                  ].contains(req.status))
                                 ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.amber, foregroundColor: Colors.white),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.amber,
+                                    foregroundColor: Colors.white,
+                                  ),
                                   icon: const Icon(Icons.access_time, size: 16),
-                                  label: Text(AppI18n.declareDelayBtn, style: const TextStyle(fontSize: 12)),
+                                  label: Text(
+                                    AppI18n.declareDelayBtn,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                   onPressed: _openDeclareDelayDialog,
                                 ),
                               if (isProvider && req.status == 'ACCEPTED')
                                 ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: Colors.blue, foregroundColor: Colors.white),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.blue,
+                                    foregroundColor: Colors.white,
+                                  ),
                                   icon: const Icon(Icons.play_arrow, size: 16),
-                                  label: Text(AppI18n.startWorkBtn, style: const TextStyle(fontSize: 12)),
+                                  label: Text(
+                                    AppI18n.startWorkBtn,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                   onPressed: () => _changeStatus('IN_PROGRESS'),
                                 ),
                               if (isProvider && req.status == 'IN_PROGRESS')
                                 ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.emerald, foregroundColor: Colors.white),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.emerald,
+                                    foregroundColor: Colors.white,
+                                  ),
                                   icon: const Icon(Icons.done_all, size: 16),
-                                  label: Text(AppI18n.finishWorkBtn, style: const TextStyle(fontSize: 12)),
-                                  onPressed: () => _changeStatus('COMPLETED_BY_PROVIDER'),
+                                  label: Text(
+                                    AppI18n.finishWorkBtn,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  onPressed: _finishWork,
                                 ),
-                              if (isClient && req.status == 'COMPLETED_BY_PROVIDER')
+                              if (isClient &&
+                                  req.status == 'COMPLETED_BY_PROVIDER')
                                 ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.emerald, foregroundColor: Colors.white),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.emerald,
+                                    foregroundColor: Colors.white,
+                                  ),
                                   icon: const Icon(Icons.verified, size: 16),
-                                  label: Text(AppI18n.closeWorkBtn, style: const TextStyle(fontSize: 12)),
-                                  onPressed: () => _changeStatus('CLOSED_BY_CLIENT'),
+                                  label: Text(
+                                    AppI18n.closeWorkBtn,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  onPressed: _closeWork,
                                 ),
-                              if (!['CLOSED_BY_CLIENT', 'CANCELLED', 'DISPUTE'].contains(req.status))
+                              if (![
+                                'CLOSED_BY_CLIENT',
+                                'CANCELLED',
+                                'DISPUTE',
+                              ].contains(req.status))
                                 OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)),
-                                  icon: const Icon(Icons.report_problem_outlined, size: 16),
-                                  label: Text(AppI18n.disputeBtn, style: const TextStyle(fontSize: 12)),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.red,
+                                    side: const BorderSide(color: Colors.red),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.report_problem_outlined,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    AppI18n.disputeBtn,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                   onPressed: _reportDispute,
                                 ),
                             ],
@@ -963,11 +1720,22 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                               children: [
                                 Row(
                                   children: [
-                                    Icon(Icons.place, color: req.isAddressUnlocked ? AppColors.emerald : AppColors.slate400, size: 18),
+                                    Icon(
+                                      Icons.place,
+                                      color: req.isAddressUnlocked
+                                          ? AppColors.emerald
+                                          : AppColors.slate400,
+                                      size: 18,
+                                    ),
                                     const SizedBox(width: 6),
                                     Text(
-                                      AppI18n.isArabic ? 'مكان الخدمة' : 'Lieu d\'intervention',
-                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                      AppI18n.isArabic
+                                          ? 'مكان الخدمة'
+                                          : 'Lieu d\'intervention',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -975,9 +1743,13 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                 Text(
                                   req.exactAddress,
                                   style: TextStyle(
-                                    color: req.isAddressUnlocked ? AppColors.slate800 : AppColors.amberText,
+                                    color: req.isAddressUnlocked
+                                        ? AppColors.slate800
+                                        : AppColors.amberText,
                                     fontSize: 12,
-                                    fontWeight: req.isAddressUnlocked ? FontWeight.w600 : FontWeight.normal,
+                                    fontWeight: req.isAddressUnlocked
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
                                   ),
                                 ),
                               ],
@@ -985,39 +1757,171 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                           ),
                           const SizedBox(height: 14),
 
+                          if (req.isAddressUnlocked &&
+                              [
+                                'ACCEPTED',
+                                'IN_PROGRESS',
+                              ].contains(req.status)) ...[
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: AppColors.slate200),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.radar,
+                                        color: AppColors.emerald,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          AppI18n.trackingTitle,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: _isSharingLocation
+                                            ? _stopLocationSharing
+                                            : _startLocationSharing,
+                                        child: Text(
+                                          _isSharingLocation
+                                              ? AppI18n.stopSharing
+                                              : AppI18n.shareMyLocation,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  Text(
+                                    AppI18n.trackingPrivacy,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: AppColors.slate500,
+                                    ),
+                                  ),
+                                  if (_liveLocations.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    CasablancaMapView(
+                                      providers: const [],
+                                      onProviderSelected: (_) {},
+                                      isTrackingMode: true,
+                                      liveLocations: _liveLocations,
+                                    ),
+                                  ] else
+                                    Padding(
+                                      padding: EdgeInsets.only(top: 10),
+                                      child: Text(
+                                        AppI18n.trackingWaiting,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: AppColors.slate500,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+
                           // Messagerie Temps Réel
                           Text(
-                            AppI18n.isArabic ? 'المحادثة المباشرة (في الوقت الحقيقي)' : 'Messagerie en direct',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            AppI18n.isArabic
+                                ? 'المحادثة المباشرة (في الوقت الحقيقي)'
+                                : 'Messagerie en direct',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
                           const SizedBox(height: 8),
 
                           if (messages.isEmpty)
                             Text(
-                              AppI18n.isArabic ? 'ابدأ المحادثة الآن...' : 'Aucun message pour l\'instant.',
-                              style: const TextStyle(color: AppColors.slate400, fontSize: 12),
+                              AppI18n.isArabic
+                                  ? 'ابدأ المحادثة الآن...'
+                                  : 'Aucun message pour l\'instant.',
+                              style: const TextStyle(
+                                color: AppColors.slate400,
+                                fontSize: 12,
+                              ),
                             )
                           else
                             ...messages.map((m) {
-                              final isMe = m.senderId == ApiService.currentUser?.id;
+                              if (m.senderRole == 'SYSTEM') {
+                                return Center(
+                                  child: Container(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.emeraldBg,
+                                      borderRadius: BorderRadius.circular(18),
+                                      border: Border.all(
+                                        color: AppColors.emerald.withValues(
+                                          alpha: 0.35,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      m.content,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: AppColors.emeraldText,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                              final isMe =
+                                  m.senderId == ApiService.currentUser?.id;
                               return Align(
-                                alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                                alignment: isMe
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
                                 child: Container(
                                   margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                  constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
+                                  ),
+                                  constraints: BoxConstraints(
+                                    maxWidth:
+                                        MediaQuery.of(context).size.width *
+                                        0.78,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: isMe ? AppColors.emerald : Colors.white,
+                                    color: isMe
+                                        ? AppColors.emerald
+                                        : Colors.white,
                                     borderRadius: BorderRadius.circular(14),
-                                    border: isMe ? null : Border.all(color: AppColors.slate300),
+                                    border: isMe
+                                        ? null
+                                        : Border.all(color: AppColors.slate300),
                                   ),
                                   child: Column(
-                                    crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                                    crossAxisAlignment: isMe
+                                        ? CrossAxisAlignment.end
+                                        : CrossAxisAlignment.start,
                                     children: [
                                       Text(
                                         m.senderName,
                                         style: TextStyle(
-                                          color: isMe ? Colors.white70 : AppColors.slate500,
+                                          color: isMe
+                                              ? Colors.white70
+                                              : AppColors.slate500,
                                           fontSize: 10,
                                           fontWeight: FontWeight.bold,
                                         ),
@@ -1025,10 +1929,18 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                                       const SizedBox(height: 2),
                                       Text(
                                         m.content,
-                                        style: TextStyle(color: isMe ? Colors.white : AppColors.slate800, fontSize: 13),
+                                        style: TextStyle(
+                                          color: isMe
+                                              ? Colors.white
+                                              : AppColors.slate800,
+                                          fontSize: 13,
+                                        ),
                                       ),
-                                      if (m.attachmentUrl != null && m.attachmentUrl!.isNotEmpty)
-                                        _RequestAttachment(url: m.attachmentUrl!),
+                                      if (m.attachmentUrl != null &&
+                                          m.attachmentUrl!.isNotEmpty)
+                                        _RequestAttachment(
+                                          url: m.attachmentUrl!,
+                                        ),
                                     ],
                                   ),
                                 ),
@@ -1049,33 +1961,64 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                           IconButton(
                             tooltip: 'Ajouter une photo',
                             onPressed: isSendingMsg ? null : _pickAndSendPhoto,
-                            icon: const Icon(Icons.photo_camera_outlined, color: AppColors.emerald),
+                            icon: const Icon(
+                              Icons.photo_camera_outlined,
+                              color: AppColors.emerald,
+                            ),
                           ),
                           IconButton(
-                            tooltip: _isRecording ? 'Arrêter et envoyer le vocal' : 'Enregistrer un vocal',
+                            tooltip: _isRecording
+                                ? 'Arrêter et envoyer le vocal'
+                                : 'Enregistrer un vocal',
                             onPressed: isSendingMsg ? null : _toggleRecording,
-                            icon: Icon(_isRecording ? Icons.stop_circle_outlined : Icons.mic_none_outlined,
-                                color: _isRecording ? Colors.red : AppColors.emerald),
+                            icon: Icon(
+                              _isRecording
+                                  ? Icons.stop_circle_outlined
+                                  : Icons.mic_none_outlined,
+                              color: _isRecording
+                                  ? Colors.red
+                                  : AppColors.emerald,
+                            ),
                           ),
                           Expanded(
                             child: TextField(
                               controller: _msgController,
                               decoration: InputDecoration(
                                 hintText: AppI18n.writeMessageHint,
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
                                 filled: true,
                                 fillColor: AppColors.slate100,
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(20),
+                                  borderSide: BorderSide.none,
+                                ),
                               ),
                               onSubmitted: (_) => _sendMessage(),
                             ),
                           ),
                           const SizedBox(width: 8),
                           IconButton.filled(
-                            style: IconButton.styleFrom(backgroundColor: AppColors.emerald),
+                            style: IconButton.styleFrom(
+                              backgroundColor: AppColors.emerald,
+                            ),
                             icon: isSendingMsg
-                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                                : Icon(_isRecording ? Icons.fiber_manual_record : Icons.send, size: 18),
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      color: Colors.white,
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Icon(
+                                    _isRecording
+                                        ? Icons.fiber_manual_record
+                                        : Icons.send,
+                                    size: 18,
+                                  ),
                             onPressed: () => _sendMessage(),
                           ),
                         ],
@@ -1091,9 +2034,15 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
   Widget _buildPriceCol(String label, String value) {
     return Column(
       children: [
-        Text(label, style: const TextStyle(color: AppColors.slate500, fontSize: 11)),
+        Text(
+          label,
+          style: const TextStyle(color: AppColors.slate500, fontSize: 11),
+        ),
         const SizedBox(height: 2),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+        Text(
+          value,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        ),
       ],
     );
   }
@@ -1111,7 +2060,10 @@ class _RequestAttachmentState extends State<_RequestAttachment> {
   final AudioPlayer _player = AudioPlayer();
   bool _playing = false;
 
-  bool get _isImage => RegExp(r'\.(jpg|jpeg|png|webp)(\?|$)', caseSensitive: false).hasMatch(widget.url);
+  bool get _isImage => RegExp(
+    r'\.(jpg|jpeg|png|webp)(\?|$)',
+    caseSensitive: false,
+  ).hasMatch(widget.url);
 
   @override
   void dispose() {
@@ -1127,8 +2079,13 @@ class _RequestAttachmentState extends State<_RequestAttachment> {
         padding: const EdgeInsets.only(top: 8),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(10),
-          child: Image.network(url, width: 220, height: 160, fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const Text('Photo non disponible')),
+          child: Image.network(
+            url,
+            width: 220,
+            height: 160,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const Text('Photo non disponible'),
+          ),
         ),
       );
     }
@@ -1142,7 +2099,12 @@ class _RequestAttachmentState extends State<_RequestAttachment> {
           }
           if (mounted) setState(() => _playing = !_playing);
         } catch (_) {
-          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Impossible de lire le message vocal.')));
+          if (mounted)
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Impossible de lire le message vocal.'),
+              ),
+            );
         }
       },
       icon: Icon(_playing ? Icons.stop : Icons.play_arrow),

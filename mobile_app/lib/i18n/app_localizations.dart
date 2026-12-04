@@ -21,13 +21,18 @@ class AppI18n {
   static String get emailLabel => isArabic ? 'البريد الإلكتروني' : 'E-mail';
   static String get passwordLabel => isArabic ? 'كلمة المرور' : 'Mot de passe';
   static String get fullNameLabel => isArabic ? 'الاسم الكامل' : 'Nom complet';
-  static String get phoneLabel => isArabic ? 'رقم الهاتف (+212)' : 'Téléphone (+212)';
-  static String get chooseRoleLabel =>
-      isArabic ? 'اختر نوع حسابك (دور واحد) :' : 'Choisissez votre profil (rôle unique) :';
-  static String get roleClient => isArabic ? 'زبون (أبحث عن معلم)' : 'Client (Je cherche un artisan)';
-  static String get roleProvider => isArabic ? 'معلم / حرفي (أقدم خدمات)' : 'Artisan / Prestataire';
+  static String get phoneLabel =>
+      isArabic ? 'رقم الهاتف (+212)' : 'Téléphone (+212)';
+  static String get chooseRoleLabel => isArabic
+      ? 'اختر نوع حسابك (دور واحد) :'
+      : 'Choisissez votre profil (rôle unique) :';
+  static String get roleClient =>
+      isArabic ? 'زبون (أبحث عن معلم)' : 'Client (Je cherche un artisan)';
+  static String get roleProvider =>
+      isArabic ? 'معلم / حرفي (أقدم خدمات)' : 'Artisan / Prestataire';
   static String get loginBtn => isArabic ? 'دخول آمن' : 'Se connecter';
-  static String get registerBtn => isArabic ? 'إنشاء الحساب' : 'Créer mon compte';
+  static String get registerBtn =>
+      isArabic ? 'إنشاء الحساب' : 'Créer mon compte';
   static String get googleLoginBtn =>
       isArabic ? 'المتابعة عبر Google' : 'Continuer avec Google';
   static String get demoQuickLogin =>
@@ -40,8 +45,10 @@ class AppI18n {
   static String get navExplore => isArabic ? 'اكتشف' : 'Explorer';
   static String get navRequests => isArabic ? 'طلباتي' : 'Mes Demandes';
   static String get navProfile => isArabic ? 'حسابي' : 'Profil';
-  static String get navArtisanRequests => isArabic ? 'الطلبات الواردة' : 'Demandes reçues';
-  static String get navArtisanProfile => isArabic ? 'ملفي المهني' : 'Mon Profil Pro';
+  static String get navArtisanRequests =>
+      isArabic ? 'الطلبات الواردة' : 'Demandes reçues';
+  static String get navArtisanProfile =>
+      isArabic ? 'ملفي المهني' : 'Mon Profil Pro';
 
   // Badges & Status
   static String get verifiedBadge =>
@@ -54,7 +61,8 @@ class AppI18n {
   // Client Explore
   static String get allDistricts =>
       isArabic ? 'جميع أحياء الدار البيضاء' : 'Tous les quartiers';
-  static String get allCategories => isArabic ? 'جميع الحرف' : 'Tous les métiers';
+  static String get allCategories =>
+      isArabic ? 'جميع الحرف' : 'Tous les métiers';
   static String get gpsActiveLabel =>
       isArabic ? 'موقعي الحالي (GPS)' : 'Ma position actuelle (GPS)';
   static String get gpsOffLabel =>
@@ -65,27 +73,44 @@ class AppI18n {
   static String get artisansCountSuffix => isArabic
       ? 'معلمين موثوقين بالدار البيضاء'
       : 'artisans vérifiés à Casablanca';
-  static String get viewProfileBtn => isArabic ? 'الملف والأعمال' : 'Voir profil';
-  static String get requestService => isArabic ? 'طلب خدمة' : 'Demander un devis';
+  static String get viewProfileBtn =>
+      isArabic ? 'الملف والأعمال' : 'Voir profil';
+  static String get requestService =>
+      isArabic ? 'طلب خدمة' : 'Demander un devis';
 
   // Create Request & Predefined Needs
-  static String get newRequestTitle => isArabic ? 'طلب خدمة جديد' : 'Nouvelle demande';
-  static String get selectCategoryLabel => isArabic ? 'نوع الحرفة :' : 'Catégorie de métier :';
-  static String get selectQuickNeedLabel =>
-      isArabic ? 'اختر نوع الخدمة / المشكل (لتوفير الوقت) :' : 'Sélection rapide du besoin (gain de temps) :';
+  static String get newRequestTitle =>
+      isArabic ? 'طلب خدمة جديد' : 'Nouvelle demande';
+  static String get selectCategoryLabel =>
+      isArabic ? 'نوع الحرفة :' : 'Catégorie de métier :';
+  static String get selectQuickNeedLabel => isArabic
+      ? 'اختر نوع الخدمة / المشكل (لتوفير الوقت) :'
+      : 'Sélection rapide du besoin (gain de temps) :';
   static String get customTitleLabel =>
       isArabic ? 'أو اكتب عنواناً مخصصاً :' : 'Titre du besoin :';
   static String get descriptionLabel =>
       isArabic ? 'وصف إضافي وتفاصيل :' : 'Description détaillée :';
   static String get districtLabel =>
       isArabic ? 'الحي (الدار البيضاء) :' : 'Quartier (Casablanca) :';
-  static String get exactAddressLabel =>
-      isArabic ? 'العنوان الدقيق (الشارع، العمارة، الطابق) :' : 'Adresse exacte (Rue, Immeuble, Étage) :';
-  static String get sendRequestBtn => isArabic ? 'إرسال الطلب' : 'Envoyer la demande';
+  static String get exactAddressLabel => isArabic
+      ? 'العنوان الدقيق (الشارع، العمارة، الطابق) :'
+      : 'Adresse exacte (Rue, Immeuble, Étage) :';
+  static String get requestLocationButton => isArabic
+      ? 'استخدام موقعي لتحسين تقدير السعر'
+      : 'Utiliser ma position pour affiner le devis';
+  static String get requestLocationSaved => isArabic
+      ? 'تم حفظ الموقع لهذا الطلب'
+      : 'Position enregistrée pour cette demande';
+  static String get requestLocationPrivacy => isArabic
+      ? 'لن تتم مشاركة موقعك الدقيق مع الحرفي إلا بعد قبول عرض السعر.'
+      : 'Votre position précise sera partagée avec l’artisan uniquement après acceptation du devis.';
+  static String get sendRequestBtn =>
+      isArabic ? 'إرسال الطلب' : 'Envoyer la demande';
 
   // Displacement Modes & Pricing Explanation
-  static String get displacementTitle =>
-      isArabic ? 'طريقة التنقل وتسعيرة المشوار :' : 'Mode de déplacement & Règle tarifaire :';
+  static String get displacementTitle => isArabic
+      ? 'طريقة التنقل وتسعيرة المشوار :'
+      : 'Mode de déplacement & Règle tarifaire :';
   static String get modeBProviderMoves => isArabic
       ? 'الخيار ب : المعلم يتنقل إلى منزلك'
       : 'Mode B : L\'artisan se déplace chez vous';
@@ -119,15 +144,73 @@ class AppI18n {
       isArabic ? 'تم كشف العنوان الدقيق للطرفين' : 'Adresse exacte débloquée';
 
   // Quotes & Material Justification
-  static String get quoteTitle => isArabic ? 'تفاصيل الدوفي المسبق' : 'Détail du Devis';
+  static String get quoteTitle =>
+      isArabic ? 'تفاصيل الدوفي المسبق' : 'Détail du Devis';
   static String get laborCost => isArabic ? 'اليد العاملة' : 'Main d\'œuvre';
   static String get travelCost => isArabic ? 'التنقل' : 'Déplacement';
-  static String get materialsCost => isArabic ? 'السلعة/المشتريات' : 'Achats / Pièces';
-  static String get totalCash => isArabic ? 'المجموع المؤدى كاش' : 'Total à payer (espèces)';
-  static String get materialJustificationTitle =>
-      isArabic ? 'تبرير المشتريات والسلعة :' : 'Justification des achats & pièces :';
-  static String get acceptQuote =>
-      isArabic ? 'الموافقة على الدوفي وتثبيت الثمن' : 'Accepter le devis (Figer le prix)';
+  static String get materialsCost =>
+      isArabic ? 'السلعة/المشتريات' : 'Achats / Pièces';
+  static String get totalCash =>
+      isArabic ? 'المجموع المؤدى كاش' : 'Total à payer (espèces)';
+  static String get materialJustificationTitle => isArabic
+      ? 'تبرير المشتريات والسلعة :'
+      : 'Justification des achats & pièces :';
+  static String get acceptQuote => isArabic
+      ? 'الموافقة على الدوفي وتثبيت الثمن'
+      : 'Accepter le devis (Figer le prix)';
+  static String get estimatedTravelDuration => isArabic
+      ? 'المدة المقدرة للتنقل (بالدقائق)'
+      : 'Durée estimée du trajet (minutes)';
+  static String get estimatedWorkDuration =>
+      isArabic ? 'المدة المقدرة للتدخل' : 'Durée estimée de l’intervention';
+  static String get estimatedWorkDurationHint => isArabic
+      ? 'اترك الحقل فارغاً لاستخدام توصية النظام.'
+      : 'Laissez vide pour utiliser la recommandation du système.';
+  static String travelPriceRecommendationHint(int price) => isArabic
+      ? 'الموصى به: $price درهم. اترك الحقل فارغاً لاستخدام التوصية.'
+      : 'Recommandé : $price MAD. Laissez vide pour appliquer la recommandation.';
+  static String travelTimeRecommendationHint(int minutes) => isArabic
+      ? 'الموصى به: $minutes دقيقة. اترك الحقل فارغاً لاستخدام التوصية.'
+      : 'Recommandé : $minutes min. Laissez vide pour appliquer la recommandation.';
+  static String get noTravelDurationHint =>
+      isArabic ? 'بدون تنقل' : 'Aucun déplacement';
+  static String get systemRecommendationHint => isArabic
+      ? 'بعض القيم موصى بها من النظام وتتحسن مع عروض الأسعار المقبولة وبيانات التنقل الفعلية.'
+      : 'Certaines valeurs sont recommandées par le système et s’améliorent avec les devis acceptés et les trajets déclarés.';
+
+  // Live location sharing
+  static String get trackingTitle =>
+      isArabic ? 'تتبع التنقل' : 'Suivi de déplacement';
+  static String get trackingMapHeader =>
+      isArabic ? 'مشاركة الموقع مباشرة' : 'Partage de position en direct';
+  static String get trackingClientLabel => isArabic ? 'الزبون' : 'Client';
+  static String get trackingProviderLabel => isArabic ? 'الحرفي' : 'Artisan';
+  static String get shareMyLocation =>
+      isArabic ? 'مشاركة موقعي' : 'Partager ma position';
+  static String get stopSharing => isArabic ? 'إيقاف' : 'Arrêter';
+  static String get trackingPrivacy => isArabic
+      ? 'المشاركة اختيارية، ولا يراها سوى طرفي الطلب، وتتوقف عند انتهاء الطلب.'
+      : 'Le partage est volontaire, visible uniquement par les deux participants et s’arrête à la fin de la demande.';
+  static String get trackingWaiting => isArabic
+      ? 'ستظهر الخريطة عند تفعيل أحد المشاركين للمشاركة.'
+      : 'La carte s’affichera lorsqu’un participant aura activé le partage.';
+  static String get travelOutcomeTitle =>
+      isArabic ? 'التنقل الفعلي المنجز' : 'Trajet réellement effectué';
+  static String get travelOutcomeDescription => isArabic
+      ? 'تساعد هذه البيانات الفعلية على تحسين عروض الأسعار القادمة.'
+      : 'Ce relevé réel aide à améliorer les prochains devis.';
+  static String get actualTravelPrice => isArabic
+      ? 'التكلفة الفعلية للتنقل (درهم)'
+      : 'Coût réel du déplacement (MAD)';
+  static String get actualTravelMinutes => isArabic
+      ? 'المدة الفعلية للتنقل (بالدقائق)'
+      : 'Durée réelle du trajet (minutes)';
+  static String get continueWithoutOutcome =>
+      isArabic ? 'المتابعة دون تسجيل' : 'Continuer sans relever';
+  static String get saveOutcome => isArabic ? 'حفظ' : 'Enregistrer';
+  static String get invalidTravelOutcome => isArabic
+      ? 'يرجى إدخال مدة وتكلفة صحيحتين.'
+      : 'Saisissez une durée et un coût valides.';
 
   // Delay Declaration
   static String get declareDelayBtn =>
@@ -136,26 +219,40 @@ class AppI18n {
       isArabic ? 'تنبيه بتأخير المعلم' : 'Retard déclaré par l\'artisan';
 
   // Lifecycle Actions
-  static String get startWorkBtn => isArabic ? 'بدء الخدمة' : 'Démarrer l\'intervention';
-  static String get finishWorkBtn => isArabic ? 'إنهاء العمل' : 'Marquer terminé';
-  static String get closeWorkBtn => isArabic ? 'تأكيد النهاية والتقييم' : 'Confirmer la fin & Noter';
-  static String get disputeBtn => isArabic ? 'تبليغ عن مشكل' : 'Signaler un litige';
+  static String get startWorkBtn =>
+      isArabic ? 'بدء الخدمة' : 'Démarrer l\'intervention';
+  static String get finishWorkBtn =>
+      isArabic ? 'إنهاء العمل' : 'Marquer terminé';
+  static String get closeWorkBtn =>
+      isArabic ? 'تأكيد النهاية والتقييم' : 'Confirmer la fin & Noter';
+  static String get disputeBtn =>
+      isArabic ? 'تبليغ عن مشكل' : 'Signaler un litige';
   static String get writeMessageHint =>
       isArabic ? 'اكتب رسالتك هنا...' : 'Écrire un message...';
 
   static String translateStatus(String status) {
     if (!isArabic) {
       switch (status) {
-        case 'DRAFT_SENT': return 'Demande envoyée';
-        case 'DISCUSSION': return 'Discussion en cours';
-        case 'QUOTE_OFFERED': return 'Devis reçu · à examiner';
-        case 'ACCEPTED': return 'Devis accepté';
-        case 'IN_PROGRESS': return 'Intervention en cours';
-        case 'COMPLETED_BY_PROVIDER': return 'Travail terminé · confirmation attendue';
-        case 'CLOSED_BY_CLIENT': return 'Prestation clôturée';
-        case 'DISPUTE': return 'Litige signalé · examen nécessaire';
-        case 'CANCELLED': return 'Demande annulée';
-        default: return status;
+        case 'DRAFT_SENT':
+          return 'Demande envoyée';
+        case 'DISCUSSION':
+          return 'Discussion en cours';
+        case 'QUOTE_OFFERED':
+          return 'Devis reçu · à examiner';
+        case 'ACCEPTED':
+          return 'Devis accepté';
+        case 'IN_PROGRESS':
+          return 'Intervention en cours';
+        case 'COMPLETED_BY_PROVIDER':
+          return 'Travail terminé · confirmation attendue';
+        case 'CLOSED_BY_CLIENT':
+          return 'Prestation clôturée';
+        case 'DISPUTE':
+          return 'Litige signalé · examen nécessaire';
+        case 'CANCELLED':
+          return 'Demande annulée';
+        default:
+          return status;
       }
     }
     switch (status) {
@@ -185,18 +282,27 @@ class AppI18n {
   static String translateQuoteStatus(String status) {
     if (isArabic) {
       switch (status) {
-        case 'OFFERED': return 'مقترح';
-        case 'ACCEPTED': return 'مقبول';
-        case 'REJECTED': return 'مرفوض';
-        case 'SUPERSEDED': return 'تم تعويضه';
+        case 'OFFERED':
+          return 'مقترح';
+        case 'ACCEPTED':
+          return 'مقبول';
+        case 'REJECTED':
+          return 'مرفوض';
+        case 'SUPERSEDED':
+          return 'تم تعويضه';
       }
     }
     switch (status) {
-      case 'OFFERED': return 'Proposé';
-      case 'ACCEPTED': return 'Accepté';
-      case 'REJECTED': return 'Refusé';
-      case 'SUPERSEDED': return 'Remplacé';
-      default: return status;
+      case 'OFFERED':
+        return 'Proposé';
+      case 'ACCEPTED':
+        return 'Accepté';
+      case 'REJECTED':
+        return 'Refusé';
+      case 'SUPERSEDED':
+        return 'Remplacé';
+      default:
+        return status;
     }
   }
 }

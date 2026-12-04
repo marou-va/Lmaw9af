@@ -114,6 +114,7 @@ export interface ServiceRequest {
   updatedAt: string;
   completedAt?: string;
   disputeReason?: string;
+  travelOutcome?: TravelOutcome;
 }
 
 export type QuoteStatus = 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'SUPERSEDED';
@@ -138,10 +139,21 @@ export interface Quote {
   materialJustification?: string; // Explication / référence facture
   totalPrice: number;     // Somme validée
   estimatedDuration: string; // ex: "2 heures", "1 demi-journée"
+  estimatedTravelMinutes?: number;
+  travelPriceRecommended?: boolean;
+  estimatedTravelMinutesRecommended?: boolean;
+  estimatedDurationRecommended?: boolean;
   notes?: string;
   status: QuoteStatus;
   createdAt: string;
   acceptedAt?: string;
+}
+
+export interface TravelOutcome {
+  actualTravelPrice: number;
+  actualTravelMinutes: number;
+  reportedBy: string;
+  reportedAt: string;
 }
 
 export interface ChatMessage {
@@ -149,7 +161,7 @@ export interface ChatMessage {
   requestId: string;
   senderId: string;
   senderName: string;
-  senderRole: UserRole;
+  senderRole: UserRole | 'SYSTEM';
   content: string;
   attachmentUrl?: string;
   isRead: boolean;

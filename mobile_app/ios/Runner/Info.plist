@@ -8,6 +8,8 @@
 	<string>Choisir des photos des travaux et des problèmes à réparer.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Enregistrer un message vocal pour expliquer une demande.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Partager votre position avec l’autre participant pendant un déplacement accepté, uniquement lorsque vous activez le suivi.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

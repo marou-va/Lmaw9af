@@ -3,6 +3,7 @@ import { AuthenticatedRequest, authMiddleware, roleGuard } from '../middlewares/
 import { DatabaseService } from '../services/database.service';
 import { AuthService } from '../services/auth.service';
 import { GeoService, CASABLANCA_DISTRICTS } from '../services/geo.service';
+import { QuoteRecommendationService } from '../services/quote-recommendation.service';
 import { KafkaService } from '../services/kafka.service';
 import { StorageService } from '../services/storage.service';
 import multer from 'multer';
@@ -418,7 +419,9 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
     displacementMode,
     casablancaDistrict,
     exactAddress,
-    scheduledAt
+    scheduledAt,
+    latitude,
+    longitude
   } = req.body;
 
   if (!providerId || !title || !description || !displacementMode || !casablancaDistrict) {
@@ -426,8 +429,17 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
   }
 
   const district = GeoService.getDistrictById(casablancaDistrict);
-  const lat = district ? district.latitude : 33.5821;
-  const lon = district ? district.longitude : -7.6366;
+  const requestedLatitude = Number(latitude);
+  const requestedLongitude = Number(longitude);
+  const hasValidCoordinates =
+    Number.isFinite(requestedLatitude) &&
+    Number.isFinite(requestedLongitude) &&
+    requestedLatitude >= 33.4 &&
+    requestedLatitude <= 33.8 &&
+    requestedLongitude >= -7.8 &&
+    requestedLongitude <= -7.3;
+  const lat = hasValidCoordinates ? requestedLatitude : district ? district.latitude : 33.5821;
+  const lon = hasValidCoordinates ? requestedLongitude : district ? district.longitude : -7.6366;
 
   const newRequest: ServiceRequest = {
     id: `req_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -521,11 +533,41 @@ apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: 
 // -----------------------------------------------------------------------------
 // 5. DEVIS, NÉGOCIATION & ACCEPTATION FIGEANT LES CONDITIONS
 // -----------------------------------------------------------------------------
+apiRouter.get('/requests/:id/quotes/recommendation', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+  const request = db.findRequestById(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(req.user!, request)) {
+    return res.status(403).json({ error: 'Cette demande ne vous est pas destinée.' });
+  }
+
+  const provider = db.findProviderById(request.providerId);
+  if (!provider) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+
+  const recommendation = QuoteRecommendationService.recommend(
+    request,
+    provider,
+    db.getAllRequests(),
+    db.getAllProviders(),
+    db.getAllQuotes(),
+  );
+  res.json(recommendation);
+});
+
 apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
   if (!canAccessRequest(req.user!, request)) return res.status(403).json({ error: 'Cette demande ne vous est pas destinée.' });
 
+  const provider = db.findProviderById(request.providerId);
+  if (!provider) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+
+  const recommendation = QuoteRecommendationService.recommend(
+    request,
+    provider,
+    db.getAllRequests(),
+    db.getAllProviders(),
+    db.getAllQuotes(),
+  );
   const {
     laborPrice,
     travelPrice,
@@ -533,15 +575,32 @@ apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), 
     materialItems,
     materialJustification,
     estimatedDuration,
+    estimatedTravelMinutes,
     notes
   } = req.body;
 
   const labor = Math.max(0, Number(laborPrice) || 0);
   // Règle métier mode déplacement : Mode A (client se déplace) ou Sans déplacement => frais de déplacement = 0 MAD
+  const travelPriceRecommended =
+    request.displacementMode === 'MODE_B_PROVIDER_MOVES' &&
+    (travelPrice === undefined || travelPrice === null || String(travelPrice).trim() === '');
   const travel =
     request.displacementMode === 'MODE_B_PROVIDER_MOVES'
-      ? Math.max(0, Number(travelPrice) || 0)
+      ? travelPriceRecommended
+        ? recommendation.travelPrice
+        : Math.max(0, Number(travelPrice) || 0)
       : 0;
+  const estimatedTravelMinutesRecommended =
+    estimatedTravelMinutes === undefined ||
+    estimatedTravelMinutes === null ||
+    String(estimatedTravelMinutes).trim() === '';
+  const travelMinutes = estimatedTravelMinutesRecommended
+    ? recommendation.estimatedTravelMinutes
+    : Math.max(0, Math.round(Number(estimatedTravelMinutes) || 0));
+  const estimatedDurationRecommended =
+    estimatedDuration === undefined ||
+    estimatedDuration === null ||
+    String(estimatedDuration).trim() === '';
 
   let parsedItems: any[] = [];
   let material = Math.max(0, Number(materialCost) || 0);
@@ -578,7 +637,13 @@ apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), 
     materialItems: parsedItems,
     materialJustification: materialJustification || '',
     totalPrice: total,
-    estimatedDuration: estimatedDuration || '1h30',
+    estimatedDuration: estimatedDurationRecommended
+      ? recommendation.estimatedDuration
+      : String(estimatedDuration).trim(),
+    estimatedTravelMinutes: travelMinutes,
+    travelPriceRecommended,
+    estimatedTravelMinutesRecommended,
+    estimatedDurationRecommended,
     notes: notes || '',
     status: 'OFFERED',
     createdAt: new Date().toISOString()
@@ -614,26 +679,85 @@ apiRouter.post('/requests/:id/quotes/accept', authMiddleware, roleGuard(['CLIENT
   }
 
   // Figeage des conditions
-  db.updateQuote(latestQuote.id, {
+  const acceptedQuote = db.updateQuote(latestQuote.id, {
     status: 'ACCEPTED',
     acceptedAt: new Date().toISOString()
   });
+  if (!acceptedQuote) {
+    return res.status(500).json({ error: 'Impossible de confirmer le devis.' });
+  }
 
   // Mise à jour de l'état : ACCEPTED (Débloque l'adresse exacte pour les deux parties)
   const updatedReq = db.updateRequest(request.id, { status: 'ACCEPTED' })!;
+  const systemMessage: ChatMessage = {
+    id: `msg_system_quote_accepted_${request.id}`,
+    requestId: request.id,
+    senderId: 'system',
+    senderName: 'Lmaw9af',
+    senderRole: 'SYSTEM',
+    content: db.findUserById(request.clientId)?.preferredLanguage === 'ar'
+      ? `تم قبول عرض السعر — ${acceptedQuote.totalPrice.toFixed(2)} درهم. أصبح العنوان ظاهراً للطرفين.`
+      : `Devis accepté — ${acceptedQuote.totalPrice.toFixed(2)} MAD. L’adresse est maintenant visible aux deux participants.`,
+    isRead: true,
+    createdAt: new Date().toISOString(),
+  };
+  db.saveMessage(systemMessage);
 
   // Événement Kafka critique
   kafka.publishEvent('lmaw9af.quotes.accepted', {
     requestId: request.id,
-    quoteId: latestQuote.id,
-    totalAmount: latestQuote.totalPrice
+    quoteId: acceptedQuote.id,
+    totalAmount: acceptedQuote.totalPrice
   });
 
   res.json({
     message: 'Devis accepté avec succès. Conditions tarifaires figées et adresse transmise.',
     request: updatedReq,
-    quote: latestQuote
+    quote: acceptedQuote
   });
+});
+
+apiRouter.post('/requests/:id/travel-outcome', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const request = db.findRequestById(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(user, request)) {
+    return res.status(403).json({ error: 'Accès à cette demande refusé.' });
+  }
+  if (!['IN_PROGRESS', 'COMPLETED_BY_PROVIDER'].includes(request.status)) {
+    return res.status(409).json({ error: 'Le trajet réel peut être déclaré à la fin de l’intervention.' });
+  }
+  if (request.travelOutcome) {
+    return res.status(409).json({ error: 'Le retour réel du trajet a déjà été enregistré.' });
+  }
+
+  const expectedRole = request.displacementMode === 'MODE_A_CLIENT_MOVES' ? 'CLIENT' : 'PROVIDER';
+  if (user.role !== expectedRole || request.displacementMode === 'NO_TRAVEL') {
+    return res.status(403).json({ error: 'Seul le participant qui s’est déplacé peut déclarer le trajet.' });
+  }
+
+  const actualTravelPrice = Number(req.body.actualTravelPrice);
+  const actualTravelMinutes = Number(req.body.actualTravelMinutes);
+  if (
+    !Number.isFinite(actualTravelPrice) ||
+    actualTravelPrice < 0 ||
+    actualTravelPrice > 10000 ||
+    !Number.isInteger(actualTravelMinutes) ||
+    actualTravelMinutes < 1 ||
+    actualTravelMinutes > 1440
+  ) {
+    return res.status(400).json({ error: 'Indiquez un coût entre 0 et 10 000 MAD et une durée de trajet entre 1 et 1 440 minutes.' });
+  }
+
+  const updatedRequest = db.updateRequest(request.id, {
+    travelOutcome: {
+      actualTravelPrice,
+      actualTravelMinutes,
+      reportedBy: user.id,
+      reportedAt: new Date().toISOString(),
+    },
+  });
+  res.json({ travelOutcome: updatedRequest?.travelOutcome });
 });
 
 // -----------------------------------------------------------------------------
@@ -672,6 +796,12 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
   }
 
   const updated = db.findRequestById(request.id);
+  if (['COMPLETED_BY_PROVIDER', 'CLOSED_BY_CLIENT', 'CANCELLED', 'DISPUTE'].includes(newStatus)) {
+    kafka.publishEvent('lmaw9af.requests.tracking_ended', {
+      requestId: request.id,
+      reason: newStatus
+    });
+  }
   res.json(updated);
 });
 
@@ -1019,8 +1149,11 @@ function sanitizeRequestAddress(req: ServiceRequest, viewer: any): ServiceReques
 
   // Si le devis n'est pas encore accepté, on masque l'adresse exacte pour préserver la vie privée
   if (!isUnlocked) {
+    const blurred = GeoService.blurCoordinates(req.latitude, req.longitude);
     return {
       ...req,
+      latitude: blurred.lat,
+      longitude: blurred.lon,
       exactAddress: `[Adresse masquée - Révélée après acceptation du devis. Secteur: ${req.casablancaDistrict}]`
     };
   }
