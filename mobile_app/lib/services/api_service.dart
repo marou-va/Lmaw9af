@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart'
@@ -28,7 +29,10 @@ class ApiService {
         defaultTargetPlatform == TargetPlatform.linux) {
       return 'http://localhost:4000';
     }
-    return 'http://192.168.11.111:4000';
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return 'http://10.0.2.2:4000';
+    }
+    return 'http://192.168.1.154:4000';
   }
 
   static String serverOrigin = defaultServerOrigin;
@@ -88,7 +92,15 @@ class ApiService {
     final prefs = await SharedPreferences.getInstance();
     final savedUrl = prefs.getString(_serverUrlKey);
     if (savedUrl != null && savedUrl.isNotEmpty) {
-      serverOrigin = savedUrl;
+      final wasOldAndroidDefault =
+          defaultTargetPlatform == TargetPlatform.android &&
+          savedUrl == 'http://192.168.11.111:4000';
+      if (wasOldAndroidDefault) {
+        serverOrigin = defaultServerOrigin;
+        await prefs.setString(_serverUrlKey, serverOrigin);
+      } else {
+        serverOrigin = savedUrl;
+      }
     }
     authToken = prefs.getString(_tokenKey);
   }
@@ -147,13 +159,21 @@ class ApiService {
     String email,
     String password,
   ) async {
-    final res = await http
-        .post(
-          Uri.parse('$apiBaseUrl/auth/login'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'email': email, 'password': password}),
-        )
-        .timeout(const Duration(seconds: 8));
+    late final http.Response res;
+    try {
+      res = await http
+          .post(
+            Uri.parse('$apiBaseUrl/auth/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'email': email, 'password': password}),
+          )
+          .timeout(const Duration(seconds: 8));
+    } on TimeoutException {
+      throw Exception(
+        'Le serveur API ne répond pas ($serverOrigin). Vérifiez qu’il est '
+        'démarré et que l’adresse Serveur API est correcte.',
+      );
+    }
 
     final data = jsonDecode(res.body);
     if (res.statusCode != 200) {

@@ -104,12 +104,12 @@ flutter run -d web-server --release --web-hostname 0.0.0.0 --web-port=8082
 
 Le téléphone et le PC doivent être connectés au même réseau Wi-Fi. Dans le terminal du PC,
 exécutez `ipconfig` et repérez l’adresse IPv4 de l’adaptateur Wi-Fi (par exemple
-`192.168.1.25`). Sur le téléphone, ouvrez `http://<IP-DU-PC>:8082`. Sur l’écran de connexion,
+`192.168.1.25`). Sur le téléphone, ouvrez `http://<IP-DU-PC>:8082`. Dans l’application mobile,
 ouvrez la configuration **Serveur API**, saisissez `http://<IP-DU-PC>:4000`, puis validez.
 Autorisez Flutter/Dart dans le pare-feu Windows si celui-ci le demande. Pour un émulateur
-Android, démarrez-le depuis Android Studio puis lancez `flutter run`; configurez son API sur
-`http://10.0.2.2:4000`. Un appareil Android physique peut aussi être lancé avec
-`flutter run -d <ID_APPAREIL>` après activation du débogage USB.
+Android, l’adresse API par défaut est `http://10.0.2.2:4000` (la passerelle vers le PC hôte).
+Un appareil Android physique peut aussi être lancé avec `flutter run -d <ID_APPAREIL>` après
+activation du débogage USB ; configurez alors l’adresse IP du PC comme pour le téléphone.
 
 ### Limites du mode local
 
