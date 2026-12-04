@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import { io, Socket } from 'socket.io-client';
+import OsmMap, { OsmMarker } from '../components/OsmMap';
 import { 
   ShieldCheck, 
   MapPin, 
@@ -24,7 +26,31 @@ import {
 } from 'lucide-react';
 import { translations, Locale } from './i18n';
 
-const API_BASE = 'http://localhost:4000/api/v1';
+const API_ORIGIN = 'http://localhost:4000';
+const API_BASE = `${API_ORIGIN}/api/v1`;
+
+function resolveMediaUrl(url: string): string {
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://')) return url;
+  return `${API_ORIGIN}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
+function formatDateFr(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function isRequestClosed(status?: string): boolean {
+  return status === 'CLOSED_BY_CLIENT' || status === 'CANCELLED';
+}
 
 export default function Lmaw9afApp() {
   const [locale, setLocale] = useState<Locale>('fr');
@@ -48,6 +74,7 @@ export default function Lmaw9afApp() {
   const [selectedDistrict, setSelectedDistrict] = useState<string>('');
   const [selectedTrade, setSelectedTrade] = useState<string>('');
   const [gpsActive, setGpsActive] = useState<boolean>(true);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lon: number }>({ lat: 33.588, lon: -7.638 });
   const [providers, setProviders] = useState<any[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<any | null>(null);
 
@@ -56,6 +83,10 @@ export default function Lmaw9afApp() {
   const [selectedRequest, setSelectedRequest] = useState<any | null>(null);
   const [messages, setMessages] = useState<any[]>([]);
   const [newMessage, setNewMessage] = useState<string>('');
+  const [liveLocations, setLiveLocations] = useState<any[]>([]);
+  const [isSharingLocation, setIsSharingLocation] = useState<boolean>(false);
+  const socketRef = useRef<Socket | null>(null);
+  const watchIdRef = useRef<number | null>(null);
 
   // Modal Nouvelle Demande
   const [showNewRequestModal, setShowNewRequestModal] = useState<boolean>(false);
@@ -67,8 +98,13 @@ export default function Lmaw9afApp() {
     displacementMode: 'MODE_B_PROVIDER_MOVES',
     casablancaDistrict: 'Bourgogne',
     exactAddress: '14 Rue Taha Houceine, Résidence Al Manar 3ème étage, Casablanca',
-    scheduledAt: '2026-10-30T10:00'
+    scheduledAt: '2026-10-30T10:00',
+    latitude: 33.5975,
+    longitude: -7.6438,
+    photos: [] as string[],
   });
+  const [modalTripEstimate, setModalTripEstimate] = useState<any | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState<boolean>(false);
 
   // Formulaire Émission Devis (Artisan)
   const [quoteForm, setQuoteForm] = useState({
@@ -100,16 +136,93 @@ export default function Lmaw9afApp() {
     setTimeout(() => setBannerAlert(null), 5000);
   };
 
-  // Chargement initial
+  useEffect(() => {
+    if (gpsActive && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setUserCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    }
+  }, [gpsActive]);
+
   useEffect(() => {
     loadDistricts();
     loadProviders();
-  }, [selectedTrade, selectedDistrict, gpsActive]);
+  }, [selectedTrade, selectedDistrict, gpsActive, userCoords.lat, userCoords.lon]);
 
   useEffect(() => {
     if (activeTab === 'requests') loadRequests();
     if (activeTab === 'admin') loadAdminData();
   }, [activeTab, currentUser]);
+
+  useEffect(() => {
+    if (!showNewRequestModal || !targetProviderForRequest) return;
+    fetch(`${API_BASE}/geo/estimate-trip`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        originLat: requestForm.latitude,
+        originLon: requestForm.longitude,
+        destLat: targetProviderForRequest.latitude,
+        destLon: targetProviderForRequest.longitude,
+        displacementMode: requestForm.displacementMode,
+      }),
+    })
+      .then((r) => r.json())
+      .then((data) => setModalTripEstimate(data))
+      .catch(() => {});
+  }, [showNewRequestModal, targetProviderForRequest, requestForm.latitude, requestForm.longitude, requestForm.displacementMode]);
+
+  useEffect(() => {
+    const reqId = selectedRequest?.request?.id;
+    const status = selectedRequest?.request?.status;
+    if (!reqId || !currentUser.token || !['ACCEPTED', 'IN_PROGRESS'].includes(status)) {
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setLiveLocations([]);
+      setIsSharingLocation(false);
+      return;
+    }
+
+    const socket = io(API_ORIGIN, {
+      transports: ['websocket', 'polling'],
+      auth: { token: currentUser.token, requestId: reqId },
+    });
+    socketRef.current = socket;
+
+    socket.on('location_snapshot', (data: any) => {
+      if (Array.isArray(data?.locations)) setLiveLocations(data.locations);
+    });
+    socket.on('live_location_update', (loc: any) => {
+      if (!loc?.userId) return;
+      setLiveLocations((prev) => [...prev.filter((l) => l.userId !== loc.userId), loc]);
+    });
+    socket.on('location_sharing_state', (data: any) => {
+      if (data?.userId === currentUser.id) setIsSharingLocation(Boolean(data.sharing));
+      if (!data?.sharing && data?.userId) {
+        setLiveLocations((prev) => prev.filter((l) => l.userId !== data.userId));
+      }
+    });
+    socket.on('location_tracking_ended', () => {
+      setLiveLocations([]);
+      setIsSharingLocation(false);
+    });
+
+    return () => {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      socket.emit('location_share_stop');
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [selectedRequest?.request?.id, selectedRequest?.request?.status, currentUser.token, currentUser.id]);
 
   // Récupération des quartiers de Casablanca
   const loadDistricts = async () => {
@@ -129,8 +242,7 @@ export default function Lmaw9afApp() {
       if (selectedTrade) url += `trade=${encodeURIComponent(selectedTrade)}&`;
       if (selectedDistrict) url += `district=${encodeURIComponent(selectedDistrict)}&`;
       if (gpsActive) {
-        // Coordonnées de Casablanca Centre (ex: Bourgogne / Maârif)
-        url += `userLat=33.588&userLon=-7.638&`;
+        url += `userLat=${userCoords.lat}&userLon=${userCoords.lon}&`;
       }
       const res = await fetch(url);
       const data = await res.json();
@@ -228,7 +340,11 @@ export default function Lmaw9afApp() {
           ...requestForm
         })
       });
-      const data = await res.json();
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showAlert(err.error || 'Erreur lors de la création de la demande');
+        return;
+      }
       setShowNewRequestModal(false);
       showAlert("Demande créée avec succès ! La négociation est ouverte avec l'artisan.");
       setActiveTab('requests');
@@ -236,6 +352,66 @@ export default function Lmaw9afApp() {
     } catch (e) {
       console.error(e);
     }
+  };
+
+  const handleUploadRequestPhoto = async (file: File) => {
+    setUploadingPhoto(true);
+    try {
+      const formData = new FormData();
+      formData.append('purpose', 'request');
+      formData.append('file', file);
+      const res = await fetch(`${API_BASE}/media/upload`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${currentUser.token || 'demo-token'}`
+        },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erreur upload photo');
+      setRequestForm((prev) => ({ ...prev, photos: [...prev.photos, data.url] }));
+    } catch (err: any) {
+      showAlert(err.message || 'Erreur lors du téléversement de la photo');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const toggleLiveLocationSharing = () => {
+    const socket = socketRef.current;
+    if (!socket) {
+      showAlert('Connectez-vous (Fatima ou Si Brahim) pour partager votre position.');
+      return;
+    }
+    if (isSharingLocation) {
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      socket.emit('location_share_stop');
+      setIsSharingLocation(false);
+      return;
+    }
+    if (!navigator.geolocation) {
+      showAlert('Géolocalisation non supportée sur ce navigateur.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+        socket.emit('location_share_start', coords);
+        socket.emit('location_update', coords);
+        setIsSharingLocation(true);
+        watchIdRef.current = navigator.geolocation.watchPosition((p) => {
+          socket.emit('location_update', {
+            latitude: p.coords.latitude,
+            longitude: p.coords.longitude,
+          });
+        });
+      },
+      () => showAlert('Autorisez la géolocalisation dans votre navigateur.'),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
   };
 
   // Soumission devis par l'artisan
@@ -514,6 +690,31 @@ export default function Lmaw9afApp() {
               </button>
             </div>
 
+            {/* Carte OSM interactive Casablanca */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-emerald-600" />
+                  Carte OpenStreetMap — Artisans à Casablanca
+                </h2>
+                <span className="text-xs text-slate-500">Déplacer &amp; zoomer librement</span>
+              </div>
+              <OsmMap
+                centerLat={userCoords.lat}
+                centerLon={userCoords.lon}
+                height="280px"
+                markers={[
+                  { lat: userCoords.lat, lon: userCoords.lon, label: 'Ma position', color: '#2563eb' },
+                  ...providers.map((p) => ({
+                    lat: p.latitude,
+                    lon: p.longitude,
+                    label: `${p.publicName} (${p.casablancaDistrict})`,
+                    color: '#059669',
+                  })),
+                ]}
+              />
+            </div>
+
             {/* Grille des résultats : Prestataires validés uniquement */}
             <div>
               <div className="flex items-center justify-between mb-4">
@@ -579,7 +780,7 @@ export default function Lmaw9afApp() {
                           {prov.portfolio.map((item: any) => (
                             <img 
                               key={item.id} 
-                              src={item.imageUrl} 
+                              src={resolveMediaUrl(item.imageUrl)} 
                               alt={item.title}
                               className="w-14 h-14 rounded-lg object-cover border border-slate-200"
                               title={item.title}
@@ -600,6 +801,13 @@ export default function Lmaw9afApp() {
                       <button
                         onClick={() => {
                           setTargetProviderForRequest(prov);
+                          setRequestForm((prev) => ({
+                            ...prev,
+                            serviceCategory: prov.trades?.[0] || 'Plomberie',
+                            latitude: userCoords.lat,
+                            longitude: userCoords.lon,
+                            photos: [],
+                          }));
                           setShowNewRequestModal(true);
                         }}
                         className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition shadow-sm"
@@ -630,29 +838,43 @@ export default function Lmaw9afApp() {
                 <p className="text-xs text-slate-500 py-6 text-center">Aucune demande en cours.</p>
               ) : (
                 <div className="space-y-2">
-                  {requests.map((r) => (
+                  {requests.map((r) => {
+                    const closed = isRequestClosed(r.status);
+                    return (
                     <button
                       key={r.id}
                       onClick={() => loadRequestDetail(r.id)}
                       className={`w-full text-left p-3 rounded-xl border transition ${
-                        selectedRequest?.request?.id === r.id 
-                          ? 'border-emerald-500 bg-emerald-50/50' 
-                          : 'border-slate-200 hover:bg-slate-50'
+                        closed
+                          ? 'bg-slate-100 border-slate-300 text-slate-500 opacity-80'
+                          : selectedRequest?.request?.id === r.id
+                            ? 'border-emerald-500 bg-emerald-50/50'
+                            : 'border-slate-200 hover:bg-slate-50'
                       }`}
                     >
                       <div className="flex items-center justify-between text-xs mb-1">
-                        <span className="font-semibold text-slate-900">{r.serviceCategory}</span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-800">
-                          {r.status}
+                        <span className={`font-semibold ${closed ? 'text-slate-600' : 'text-slate-900'}`}>{r.serviceCategory}</span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${closed ? 'bg-slate-200 text-slate-600' : 'bg-slate-200 text-slate-800'}`}>
+                          {closed ? `Fermée • ${r.status}` : r.status}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-700 font-medium line-clamp-1">{r.title}</p>
+                      <p className={`text-xs font-medium line-clamp-1 ${closed ? 'text-slate-500' : 'text-slate-700'}`}>{r.title}</p>
                       <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
                         <MapPin className="w-3 h-3" />
                         <span>{r.casablancaDistrict}</span>
+                        {Array.isArray(r.photos) && r.photos.length > 0 && (
+                          <span className="ml-auto text-[10px] font-semibold">📷 {r.photos.length}</span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
+                        <div>Ouverte le : {formatDateFr(r.createdAt)}</div>
+                        {closed && (r.closedAt || r.completedAt) && (
+                          <div className="font-semibold">Fermée le : {formatDateFr(r.closedAt || r.completedAt)}</div>
+                        )}
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -681,23 +903,140 @@ export default function Lmaw9afApp() {
                     </div>
                   </div>
 
-                  {/* Mode de Déplacement et Adresse */}
+                  {/* Mode de Déplacement, Dates et Adresse */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4 pt-4 border-t border-slate-100 text-xs">
+                    <div>
+                      <span className="text-slate-500 block">Dates :</span>
+                      <span className="font-semibold text-slate-800 block">
+                        Ouverte le : {formatDateFr(selectedRequest.request.createdAt)}
+                      </span>
+                      {isRequestClosed(selectedRequest.request.status) && (selectedRequest.request.closedAt || selectedRequest.request.completedAt) && (
+                        <span className="font-semibold text-slate-600 block">
+                          Fermée le : {formatDateFr(selectedRequest.request.closedAt || selectedRequest.request.completedAt)}
+                        </span>
+                      )}
+                    </div>
                     <div>
                       <span className="text-slate-500 block">Mode de déplacement :</span>
                       <span className="font-semibold text-slate-800">
                         {selectedRequest.request.displacementMode === 'MODE_B_PROVIDER_MOVES' 
                           ? "Mode B : L'artisan se déplace chez le client" 
-                          : "Mode A : Le client se déplace chez l'artisan"}
+                          : selectedRequest.request.displacementMode === 'MODE_A_CLIENT_MOVES'
+                            ? "Mode A : Le client se déplace chez l'artisan"
+                            : "Sans déplacement"}
                       </span>
                     </div>
-                    <div>
+                    <div className="sm:col-span-2">
                       <span className="text-slate-500 block">Adresse & Lieu d'intervention :</span>
                       <span className="font-semibold text-slate-800">
                         {selectedRequest.request.exactAddress}
                       </span>
                     </div>
                   </div>
+
+                  {/* Estimation Trajet & Déplacement */}
+                  {selectedRequest.tripEstimate && (
+                    <div className="mt-3 p-3 bg-emerald-50/70 rounded-xl border border-emerald-200 grid grid-cols-3 gap-2 text-xs">
+                      <div>
+                        <span className="text-slate-500 block">Trajet estimé</span>
+                        <span className="font-bold text-slate-900">{selectedRequest.tripEstimate.drivingDistanceKm} km</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Durée trajet</span>
+                        <span className="font-bold text-slate-900">{selectedRequest.tripEstimate.durationMinutes} min</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Déplacement indicatif</span>
+                        <span className="font-bold text-emerald-700">{selectedRequest.tripEstimate.suggestedTravelCostMad} MAD</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Photos de la demande (côté client et côté artisan) */}
+                  {Array.isArray(selectedRequest.request.photos) && selectedRequest.request.photos.length > 0 && (
+                    <div className="mt-4 pt-4 border-t border-slate-100">
+                      <span className="text-xs font-bold text-slate-800 block mb-2">
+                        Photos de la demande ({selectedRequest.request.photos.length})
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {selectedRequest.request.photos.map((photoUrl: string, idx: number) => (
+                          <a
+                            key={idx}
+                            href={resolveMediaUrl(photoUrl)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block"
+                          >
+                            <img
+                              src={resolveMediaUrl(photoUrl)}
+                              alt={`Photo demande ${idx + 1}`}
+                              className="w-24 h-20 object-cover rounded-lg border border-slate-200 hover:opacity-90"
+                            />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Carte OSM & Suivi de déplacement en direct */}
+                  {['ACCEPTED', 'IN_PROGRESS'].includes(selectedRequest.request.status) && (
+                    <div className="mt-4 pt-4 border-t border-slate-100 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Navigation className="w-4 h-4 text-emerald-600" />
+                          Carte OSM &amp; Suivi de déplacement en direct
+                        </span>
+                        <button
+                          type="button"
+                          onClick={toggleLiveLocationSharing}
+                          className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                            isSharingLocation
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {isSharingLocation ? 'Arrêter le partage' : 'Partager ma position'}
+                        </button>
+                      </div>
+                      <OsmMap
+                        centerLat={selectedRequest.request.latitude}
+                        centerLon={selectedRequest.request.longitude}
+                        height="240px"
+                        markers={[
+                          {
+                            lat: selectedRequest.request.latitude,
+                            lon: selectedRequest.request.longitude,
+                            label: "Lieu d'intervention",
+                            color: '#ea580c',
+                          },
+                          ...(selectedRequest.provider
+                            ? [{
+                                lat: selectedRequest.provider.latitude,
+                                lon: selectedRequest.provider.longitude,
+                                label: selectedRequest.provider.publicName,
+                                color: '#059669',
+                              }]
+                            : []),
+                          ...liveLocations.map((loc: any): OsmMarker => ({
+                            lat: loc.latitude,
+                            lon: loc.longitude,
+                            label: loc.role === 'PROVIDER' ? 'Artisan (direct)' : 'Client (direct)',
+                            color: loc.role === 'PROVIDER' ? '#10b981' : '#2563eb',
+                          })),
+                        ]}
+                        polyline={
+                          liveLocations.length >= 2
+                            ? liveLocations.map((l: any) => [l.latitude, l.longitude] as [number, number])
+                            : selectedRequest.provider
+                              ? [
+                                  [selectedRequest.provider.latitude, selectedRequest.provider.longitude],
+                                  [selectedRequest.request.latitude, selectedRequest.request.longitude],
+                                ]
+                              : []
+                        }
+                      />
+                    </div>
+                  )}
 
                   {/* Alert vie privée si non encore accepté */}
                   {selectedRequest.request.status === 'QUOTE_OFFERED' && (
@@ -1055,7 +1394,7 @@ export default function Lmaw9afApp() {
       {/* ================================================================= */}
       {showNewRequestModal && targetProviderForRequest && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="text-base font-bold text-slate-900">
                 Demander une prestation à {targetProviderForRequest.publicName}
@@ -1129,6 +1468,69 @@ export default function Lmaw9afApp() {
                     className="w-full p-2 border border-slate-300 rounded-lg"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Photos du problème (facultatif)</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={uploadingPhoto}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUploadRequestPhoto(f);
+                  }}
+                  className="w-full text-xs"
+                />
+                {requestForm.photos.length > 0 && (
+                  <div className="flex gap-2 mt-2 flex-wrap">
+                    {requestForm.photos.map((p, idx) => (
+                      <img key={idx} src={resolveMediaUrl(p)} alt="Aperçu" className="w-14 h-14 object-cover rounded-lg border" />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-700 font-semibold">Position sur carte OSM (cliquez pour ajuster)</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.geolocation?.getCurrentPosition((pos) => {
+                        setRequestForm((prev) => ({
+                          ...prev,
+                          latitude: pos.coords.latitude,
+                          longitude: pos.coords.longitude,
+                        }));
+                      });
+                    }}
+                    className="text-emerald-700 font-semibold hover:underline"
+                  >
+                    Ma position GPS
+                  </button>
+                </div>
+                <OsmMap
+                  centerLat={requestForm.latitude}
+                  centerLon={requestForm.longitude}
+                  height="170px"
+                  markers={[
+                    { lat: requestForm.latitude, lon: requestForm.longitude, label: 'Ma demande', color: '#2563eb' },
+                    { lat: targetProviderForRequest.latitude, lon: targetProviderForRequest.longitude, label: targetProviderForRequest.publicName, color: '#059669' },
+                  ]}
+                  polyline={[
+                    [requestForm.latitude, requestForm.longitude],
+                    [targetProviderForRequest.latitude, targetProviderForRequest.longitude],
+                  ]}
+                  onPickLocation={(lat, lon) => setRequestForm((prev) => ({ ...prev, latitude: lat, longitude: lon }))}
+                />
+                {modalTripEstimate && (
+                  <div className="mt-2 p-2 bg-emerald-50 rounded-lg text-emerald-800 flex items-center justify-between">
+                    <span>Trajet : <strong>{modalTripEstimate.drivingDistanceKm} km</strong></span>
+                    <span>Durée : <strong>{modalTripEstimate.durationMinutes} min</strong></span>
+                    <span>Dépl. : <strong>{modalTripEstimate.suggestedTravelCostMad} MAD</strong></span>
+                  </div>
+                )}
               </div>
 
               <div>

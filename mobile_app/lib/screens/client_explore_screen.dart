@@ -353,7 +353,12 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                                       Navigator.push(
                                         context,
                                         MaterialPageRoute(
-                                          builder: (_) => ProviderDetailScreen(initialProvider: kp),
+                                          builder: (_) => ProviderDetailScreen(
+                                            initialProvider: kp,
+                                            userLat: currentLat,
+                                            userLon: currentLon,
+                                            isGpsActive: isRealDeviceGps && isGpsActive,
+                                          ),
                                         ),
                                       );
                                     },
@@ -449,7 +454,14 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
       onTap: () {
         Navigator.push(
           context,
-          MaterialPageRoute(builder: (_) => ProviderDetailScreen(initialProvider: p)),
+          MaterialPageRoute(
+            builder: (_) => ProviderDetailScreen(
+              initialProvider: p,
+              userLat: currentLat,
+              userLon: currentLon,
+              isGpsActive: isRealDeviceGps && isGpsActive,
+            ),
+          ),
         );
       },
       child: Container(
@@ -556,10 +568,16 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(8),
                       child: Image.network(
-                        p.portfolio[i].imageUrl,
+                        ApiService.mediaUrl(p.portfolio[i].imageUrl),
                         width: 68,
                         height: 52,
                         fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          width: 68,
+                          height: 52,
+                          color: AppColors.slate200,
+                          child: const Icon(Icons.image_not_supported_outlined, size: 18),
+                        ),
                       ),
                     ),
                   ),
@@ -606,7 +624,14 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                       onPressed: () {
                         Navigator.push(
                           context,
-                          MaterialPageRoute(builder: (_) => ProviderDetailScreen(initialProvider: p)),
+                          MaterialPageRoute(
+                            builder: (_) => ProviderDetailScreen(
+                              initialProvider: p,
+                              userLat: currentLat,
+                              userLon: currentLon,
+                              isGpsActive: isRealDeviceGps && isGpsActive,
+                            ),
+                          ),
                         );
                       },
                       child: Text(AppI18n.viewProfileBtn, style: const TextStyle(fontSize: 12, color: AppColors.emerald)),
@@ -629,7 +654,13 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (context) => CreateRequestScreen(provider: p),
+                            builder: (context) => CreateRequestScreen(
+                              provider: p,
+                              initialLat: currentLat,
+                              initialLon: currentLon,
+                              initialDistrict: selectedDistrict,
+                              isInitialGps: isRealDeviceGps && isGpsActive,
+                            ),
                           ),
                         );
                       },

@@ -134,7 +134,7 @@ io.on('connection', (socket) => {
     });
   }
 
-  socket.on('location_share_start', () => {
+  socket.on('location_share_start', (payload?: { latitude?: unknown; longitude?: unknown }) => {
     const activeRequest = db.findRequestById(requestId);
     if (!activeRequest || !isTrackingAllowed(activeRequest)) {
       socket.emit('location_error', { message: 'Le suivi est disponible uniquement après acceptation du devis.' });
@@ -145,6 +145,30 @@ io.on('connection', (socket) => {
     const activeSockets = sharingSockets.get(key) ?? new Set<string>();
     activeSockets.add(socket.id);
     sharingSockets.set(key, activeSockets);
+
+    const latitude = Number(payload?.latitude);
+    const longitude = Number(payload?.longitude);
+    if (
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      latitude >= -90 &&
+      latitude <= 90 &&
+      longitude >= -180 &&
+      longitude <= 180
+    ) {
+      const location: LiveLocation = {
+        userId: user.id,
+        role: user.role,
+        latitude,
+        longitude,
+        updatedAt: new Date().toISOString(),
+      };
+      const locations = requestLocations.get(requestId) ?? new Map<string, LiveLocation>();
+      locations.set(user.id, location);
+      requestLocations.set(requestId, locations);
+      io.to(room).emit('live_location_update', location);
+    }
+
     socket.emit('location_snapshot', {
       locations: getRequestLocations(requestId),
       sharingUserIds: getSharingUserIds(requestId),
@@ -164,12 +188,12 @@ io.on('connection', (socket) => {
     if (
       !Number.isFinite(latitude) ||
       !Number.isFinite(longitude) ||
-      latitude < 33.4 ||
-      latitude > 33.8 ||
-      longitude < -7.8 ||
-      longitude > -7.3
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
     ) {
-      socket.emit('location_error', { message: 'Coordonnées GPS invalides pour Casablanca.' });
+      socket.emit('location_error', { message: 'Coordonnées GPS invalides.' });
       return;
     }
 
@@ -183,7 +207,7 @@ io.on('connection', (socket) => {
     const locations = requestLocations.get(requestId) ?? new Map<string, LiveLocation>();
     locations.set(user.id, location);
     requestLocations.set(requestId, locations);
-    socket.to(room).emit('live_location_update', location);
+    io.to(room).emit('live_location_update', location);
   });
 
   socket.on('location_share_stop', () => stopLocationSharing(socket));

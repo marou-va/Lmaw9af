@@ -192,8 +192,29 @@ class AppI18n {
       ? 'المشاركة اختيارية، ولا يراها سوى طرفي الطلب، وتتوقف عند انتهاء الطلب.'
       : 'Le partage est volontaire, visible uniquement par les deux participants et s’arrête à la fin de la demande.';
   static String get trackingWaiting => isArabic
-      ? 'ستظهر الخريطة عند تفعيل أحد المشاركين للمشاركة.'
-      : 'La carte s’affichera lorsqu’un participant aura activé le partage.';
+      ? 'تُعرض خريطة OpenStreetMap أعلاه؛ فعّل «مشاركة موقعي» لتتبع المسار المباشر.'
+      : 'Activez « Partager ma position » pour diffuser votre trajet en direct sur la carte OSM.';
+  static String get requestPhotosTitle => isArabic
+      ? 'صور الطلب المرفقة'
+      : 'Photos de la demande';
+  static String get openedAtLabel => isArabic ? 'تاريخ الفتح' : 'Ouverte le';
+  static String get closedAtLabel => isArabic ? 'تاريخ الإغلاق' : 'Fermée le';
+  static String get closedBadgeLabel => isArabic ? 'مغلقة' : 'Fermée';
+  static String get estimatedTripTitle => isArabic
+      ? 'تقدير المسار والمدة والتنقل'
+      : 'Estimation trajet, durée & déplacement';
+
+  static String formatDateTime(String? iso) {
+    if (iso == null || iso.trim().isEmpty) return '—';
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return iso;
+    final dd = dt.day.toString().padLeft(2, '0');
+    final mm = dt.month.toString().padLeft(2, '0');
+    final yyyy = dt.year.toString();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$dd/$mm/$yyyy $hh:$min';
+  }
   static String get travelOutcomeTitle =>
       isArabic ? 'التنقل الفعلي المنجز' : 'Trajet réellement effectué';
   static String get travelOutcomeDescription => isArabic

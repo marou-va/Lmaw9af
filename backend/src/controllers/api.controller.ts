@@ -23,24 +23,59 @@ const db = DatabaseService.getInstance();
 const kafka = KafkaService.getInstance();
 const mediaUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 12 * 1024 * 1024 },
+  limits: { fileSize: 25 * 1024 * 1024 },
 });
 
-apiRouter.post('/media/upload', authMiddleware, mediaUpload.single('file'), (req: AuthenticatedRequest, res: Response) => {
-  const file = req.file;
-  if (!file) return res.status(400).json({ error: 'Fichier manquant.' });
-  const purpose = String(req.body.purpose || 'request');
-  const allowedTypes = purpose === 'verification'
-    ? ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
-    : ['image/jpeg', 'image/png', 'image/webp', 'audio/mp4', 'audio/m4a', 'audio/aac', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'];
-  if (!allowedTypes.includes(file.mimetype)) {
-    return res.status(415).json({ error: 'Format de fichier non pris en charge.' });
-  }
-  if (purpose === 'verification' && req.user!.role !== 'PROVIDER') {
-    return res.status(403).json({ error: 'Réservé aux comptes artisans.' });
-  }
-  const saved = StorageService.saveFile(file.buffer, file.originalname, purpose === 'verification');
-  res.status(201).json({ url: saved.fileUrl, filename: saved.filename, mimeType: file.mimetype });
+apiRouter.post('/media/upload', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+  mediaUpload.single('file')(req, res, (uploadErr: any) => {
+    if (uploadErr) {
+      if (uploadErr.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'Fichier trop volumineux (max 25 Mo).' });
+      }
+      return res.status(400).json({ error: uploadErr.message || 'Erreur lors du téléversement du fichier.' });
+    }
+
+    const file = req.file;
+    if (!file) return res.status(400).json({ error: 'Fichier manquant.' });
+    const purpose = String(req.body.purpose || 'request');
+    const allowedImageTypes = [
+      'image/jpeg',
+      'image/jpg',
+      'image/pjpeg',
+      'image/png',
+      'image/webp',
+      'image/gif',
+      'image/heic',
+      'image/heif',
+      'image/avif',
+    ];
+    const allowedAudioTypes = [
+      'audio/mp4',
+      'audio/m4a',
+      'audio/aac',
+      'audio/mpeg',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/ogg',
+      'audio/webm',
+    ];
+    const allowedTypes = purpose === 'verification'
+      ? [...allowedImageTypes, 'application/pdf']
+      : [...allowedImageTypes, ...allowedAudioTypes];
+    const ext = (file.originalname.split('.').pop() || '').toLowerCase();
+    const isOctetImageOrAudio =
+      file.mimetype === 'application/octet-stream' &&
+      ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif', 'm4a', 'mp3', 'wav', 'ogg', 'webm', 'pdf'].includes(ext);
+
+    if (!allowedTypes.includes(file.mimetype.toLowerCase()) && !isOctetImageOrAudio) {
+      return res.status(415).json({ error: `Format de fichier non pris en charge (${file.mimetype}).` });
+    }
+    if (purpose === 'verification' && req.user!.role !== 'PROVIDER') {
+      return res.status(403).json({ error: 'Réservé aux comptes artisans.' });
+    }
+    const saved = StorageService.saveFile(file.buffer, file.originalname, purpose === 'verification');
+    res.status(201).json({ url: saved.fileUrl, filename: saved.filename, mimeType: file.mimetype });
+  });
 });
 
 apiRouter.get('/storage/private/cin/:filename', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
@@ -161,19 +196,25 @@ apiRouter.get('/geo/casablanca/districts', (req, res) => {
 });
 
 apiRouter.post('/geo/estimate-trip', (req, res) => {
-  const { originLat, originLon, destLat, destLon } = req.body;
-  if (!originLat || !destLat) {
+  const { originLat, originLon, destLat, destLon, displacementMode } = req.body;
+  const oLat = Number(originLat);
+  const oLon = Number(originLon);
+  const dLat = Number(destLat);
+  const dLon = Number(destLon);
+  if (!Number.isFinite(oLat) || !Number.isFinite(oLon) || !Number.isFinite(dLat) || !Number.isFinite(dLon)) {
     return res.status(400).json({ error: 'Coordonnées de départ et d\'arrivée requises.' });
   }
 
-  const crowDistanceKm = GeoService.calculateDistanceKm(originLat, originLon, destLat, destLon);
+  const crowDistanceKm = GeoService.calculateDistanceKm(oLat, oLon, dLat, dLon);
   const route = GeoService.estimateDrivingTimeAndDistance(crowDistanceKm);
-  const suggestedCost = GeoService.suggestTravelCost(route.drivingDistanceKm);
+  const noTravel = displacementMode === 'NO_TRAVEL';
+  const clientMoves = displacementMode === 'MODE_A_CLIENT_MOVES';
+  const suggestedCost = noTravel || clientMoves ? 0 : GeoService.suggestTravelCost(route.drivingDistanceKm);
 
   res.json({
     crowDistanceKm,
-    drivingDistanceKm: route.drivingDistanceKm,
-    durationMinutes: route.durationMinutes,
+    drivingDistanceKm: noTravel ? 0 : route.drivingDistanceKm,
+    durationMinutes: noTravel ? 0 : route.durationMinutes,
     suggestedTravelCostMad: suggestedCost
   });
 });
@@ -381,20 +422,40 @@ apiRouter.patch('/providers/profile', authMiddleware, roleGuard(['PROVIDER']), (
 // Ajout d'une réalisation au portfolio de l'artisan
 apiRouter.post('/providers/portfolio', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
   const user = req.user!;
-  const profile = db.findProviderByUserId(user.id);
-  if (!profile) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+  let profile = db.findProviderByUserId(user.id);
+  if (!profile) {
+    profile = db.createProviderProfile({
+      id: `prov_${user.id}`,
+      userId: user.id,
+      publicName: user.fullName,
+      avatarUrl: user.avatarUrl,
+      bio: 'Artisan qualifié à Casablanca',
+      trades: ['Artisan'],
+      casablancaDistrict: 'Maârif',
+      latitude: 33.5821,
+      longitude: -7.6366,
+      verificationStatus: 'PENDING',
+      averageRating: 0,
+      reviewsCount: 0,
+      isAvailable: true,
+      indicativeHourlyRate: 150,
+      experienceYears: 1,
+      languages: ['Darija', 'Français'],
+      portfolio: []
+    });
+  }
 
   const { title, description, imageUrl, serviceCategory } = req.body;
-  if (!title || !imageUrl) {
+  if (!title || !String(title).trim() || !imageUrl || !String(imageUrl).trim()) {
     return res.status(400).json({ error: 'Titre et URL de photo obligatoires.' });
   }
 
   const newItem = {
     id: `port_${Date.now()}`,
-    title,
-    description: description || '',
-    imageUrl,
-    serviceCategory: serviceCategory || profile.trades[0] || 'Divers',
+    title: String(title).trim(),
+    description: String(description || '').trim(),
+    imageUrl: String(imageUrl).trim(),
+    serviceCategory: String(serviceCategory || profile.trades[0] || 'Divers').trim(),
     createdAt: new Date().toISOString()
   };
 
@@ -432,14 +493,21 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
   const requestedLatitude = Number(latitude);
   const requestedLongitude = Number(longitude);
   const hasValidCoordinates =
+    latitude !== undefined &&
+    latitude !== null &&
+    longitude !== undefined &&
+    longitude !== null &&
     Number.isFinite(requestedLatitude) &&
     Number.isFinite(requestedLongitude) &&
-    requestedLatitude >= 33.4 &&
-    requestedLatitude <= 33.8 &&
-    requestedLongitude >= -7.8 &&
-    requestedLongitude <= -7.3;
+    requestedLatitude >= -90 &&
+    requestedLatitude <= 90 &&
+    requestedLongitude >= -180 &&
+    requestedLongitude <= 180;
   const lat = hasValidCoordinates ? requestedLatitude : district ? district.latitude : 33.5821;
   const lon = hasValidCoordinates ? requestedLongitude : district ? district.longitude : -7.6366;
+  const normalizedPhotos = Array.isArray(photos)
+    ? photos.map((p: any) => String(p)).filter((p: string) => p.trim().length > 0)
+    : [];
 
   const newRequest: ServiceRequest = {
     id: `req_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -448,7 +516,7 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
     serviceCategory: serviceCategory || 'Divers',
     title,
     description,
-    photos: photos || [],
+    photos: normalizedPhotos,
     displacementMode: displacementMode as DisplacementMode,
     casablancaDistrict,
     exactAddress, // Sauvegardé mais masqué tant que non accepté
@@ -495,9 +563,11 @@ apiRouter.get('/requests', authMiddleware, (req: AuthenticatedRequest, res: Resp
     const latestQuote = db.findLatestQuote(r.id);
     const provider = db.findProviderById(r.providerId);
     const client = db.findUserById(r.clientId);
+    const tripEstimate = provider ? buildTripEstimate(r, provider) : null;
     return {
       ...safeReq,
       latestQuote: latestQuote || null,
+      tripEstimate,
       providerName: provider?.publicName || 'Artisan',
       providerAvatarUrl: provider?.avatarUrl || null,
       clientName: client?.fullName || 'Client'
@@ -517,15 +587,17 @@ apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: 
   const quotes = db.findQuotesByRequestId(request.id);
   const latestQuote = db.findLatestQuote(request.id);
   const messages = db.findMessagesByRequestId(request.id);
+  const tripEstimate = provider ? buildTripEstimate(request, provider) : null;
 
   const sanitizedReq = sanitizeRequestAddress(request, user);
 
   res.json({
-    request: sanitizedReq,
+    request: { ...sanitizedReq, tripEstimate },
     client: client ? { id: client.id, fullName: client.fullName, avatarUrl: client.avatarUrl } : null,
     provider,
     quotes,
     latestQuote,
+    tripEstimate,
     messages
   });
 });
@@ -777,7 +849,12 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
     db.updateRequest(request.id, { status: 'COMPLETED_BY_PROVIDER' });
   } else if (newStatus === 'CLOSED_BY_CLIENT' && user.role === 'CLIENT') {
     // Le client valide la fin
-    db.updateRequest(request.id, { status: 'CLOSED_BY_CLIENT', completedAt: new Date().toISOString() });
+    const closedTimestamp = new Date().toISOString();
+    db.updateRequest(request.id, {
+      status: 'CLOSED_BY_CLIENT',
+      completedAt: closedTimestamp,
+      closedAt: closedTimestamp
+    });
     kafka.publishEvent('lmaw9af.requests.closed', { requestId: request.id, clientId: user.id });
   } else if (newStatus === 'DISPUTE') {
     if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
@@ -790,7 +867,8 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
       reason: disputeReason || 'Désaccord signalé par un participant'
     });
   } else if (newStatus === 'CANCELLED') {
-    db.updateRequest(request.id, { status: 'CANCELLED' });
+    const closedTimestamp = new Date().toISOString();
+    db.updateRequest(request.id, { status: 'CANCELLED', closedAt: closedTimestamp });
   } else {
     return res.status(400).json({ error: 'Transition d\'état non autorisée pour votre rôle.' });
   }
@@ -1028,9 +1106,11 @@ apiRouter.post('/admin/disputes/:id/resolve', authMiddleware, roleGuard(['ADMIN'
   if (!request) return res.status(404).json({ error: 'Demande de litige introuvable.' });
 
   const newStatus = resolutionAction === 'DISMISS' ? 'CANCELLED' : 'CLOSED_BY_CLIENT';
+  const closedTimestamp = new Date().toISOString();
   db.updateRequest(request.id, {
     status: newStatus,
-    completedAt: new Date().toISOString()
+    completedAt: closedTimestamp,
+    closedAt: closedTimestamp
   });
 
   // Log audit
@@ -1136,6 +1216,29 @@ apiRouter.get('/admin/audit-logs', authMiddleware, roleGuard(['ADMIN']), (req, r
 // -----------------------------------------------------------------------------
 // HELPER: RÈGLE STRICTE DE MASQUAGE DE L'ADRESSE (Vie Privée)
 // -----------------------------------------------------------------------------
+function buildTripEstimate(request: ServiceRequest, provider: any) {
+  const crowDistanceKm = GeoService.calculateDistanceKm(
+    request.latitude,
+    request.longitude,
+    provider.latitude,
+    provider.longitude,
+  );
+  const recommendation = QuoteRecommendationService.recommend(
+    request,
+    provider,
+    db.getAllRequests(),
+    db.getAllProviders(),
+    db.getAllQuotes(),
+  );
+  return {
+    crowDistanceKm,
+    drivingDistanceKm: request.displacementMode === 'NO_TRAVEL' ? 0 : recommendation.drivingDistanceKm,
+    durationMinutes: recommendation.estimatedTravelMinutes,
+    suggestedTravelCostMad: recommendation.travelPrice,
+    recommendedWorkDuration: recommendation.estimatedDuration,
+  };
+}
+
 function canAccessRequest(user: AuthenticatedRequest['user'], request: ServiceRequest): boolean {
   if (!user) return false;
   if (user.role === 'ADMIN') return true;

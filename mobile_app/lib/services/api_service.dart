@@ -69,13 +69,22 @@ class ApiService {
     );
     final streamed = await request.send().timeout(const Duration(seconds: 30));
     final response = await http.Response.fromStream(streamed);
-    final data = jsonDecode(response.body);
-    if (response.statusCode != 201) {
-      throw Exception(
-        data is Map
-            ? data['error'] ?? 'Échec de l’envoi du fichier'
-            : 'Échec de l’envoi du fichier',
-      );
+    dynamic data;
+    try {
+      data = jsonDecode(response.body);
+    } catch (_) {
+      data = null;
+    }
+    if (response.statusCode != 201 && response.statusCode != 200) {
+      final errMsg = data is Map
+          ? data['error']?.toString()
+          : (response.body.isNotEmpty
+                ? 'Erreur HTTP ${response.statusCode}'
+                : null);
+      throw Exception(errMsg ?? 'Échec de l’envoi du fichier');
+    }
+    if (data is! Map || data['url'] == null) {
+      throw Exception('Réponse invalide lors du téléversement.');
     }
     return data['url'].toString();
   }
@@ -402,6 +411,7 @@ class ApiService {
     required double originLon,
     required double destLat,
     required double destLon,
+    String? displacementMode,
   }) async {
     final res = await http
         .post(
@@ -412,6 +422,7 @@ class ApiService {
             'originLon': originLon,
             'destLat': destLat,
             'destLon': destLon,
+            if (displacementMode != null) 'displacementMode': displacementMode,
           }),
         )
         .timeout(const Duration(seconds: 8));
@@ -475,7 +486,14 @@ class ApiService {
         )
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 201 && res.statusCode != 200) {
-      throw Exception('Erreur ajout portfolio');
+      String message = 'Erreur ajout portfolio (HTTP ${res.statusCode})';
+      try {
+        final err = jsonDecode(res.body);
+        if (err is Map && err['error'] != null) {
+          message = err['error'].toString();
+        }
+      } catch (_) {}
+      throw Exception(message);
     }
     final updated = ProviderProfileModel.fromJson(jsonDecode(res.body));
     currentProviderProfile = updated;
@@ -524,6 +542,7 @@ class ApiService {
     required String displacementMode,
     required String casablancaDistrict,
     required String exactAddress,
+    List<String> photos = const [],
     double? latitude,
     double? longitude,
   }) async {
@@ -539,6 +558,7 @@ class ApiService {
             'displacementMode': displacementMode,
             'casablancaDistrict': casablancaDistrict,
             'exactAddress': exactAddress,
+            if (photos.isNotEmpty) 'photos': photos,
             'latitude': ?latitude,
             'longitude': ?longitude,
           }),
@@ -791,8 +811,9 @@ class ApiService {
     final socket = io.io(
       serverOrigin,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
           .setAuth({'token': authToken ?? '', 'requestId': requestId})
+          .enableReconnection()
           .disableAutoConnect()
           .build(),
     );

@@ -886,5 +886,47 @@ export class DatabaseService {
       acceptedAt: '2026-10-28T10:00:00Z'
     };
     this.quotes.set(disputeQuote.id, disputeQuote);
+
+    // Demande clôturée de démonstration (pour illustrer date ouverture / date fermeture et affichage grisé)
+    const closedRequest: ServiceRequest = {
+      id: 'req_closed_01',
+      clientId: clientUser.id,
+      providerId: 'prov_brahim',
+      serviceCategory: 'Plomberie',
+      title: 'Débouchage canalisation / WC',
+      description: 'Intervention terminée avec succès sur l\'évacuation de la salle de bain.',
+      photos: ['https://images.unsplash.com/photo-1585704032915-c3400ca199e7?auto=format&fit=crop&w=600&q=80'],
+      displacementMode: 'MODE_B_PROVIDER_MOVES',
+      casablancaDistrict: 'Bourgogne',
+      exactAddress: '14 Rue Taha Houceine, Résidence Al Manar 3ème étage, Bourgogne',
+      latitude: 33.5975,
+      longitude: -7.6438,
+      status: 'CLOSED_BY_CLIENT',
+      scheduledAt: '2026-02-12T10:00:00Z',
+      createdAt: '2026-02-11T09:15:00Z',
+      updatedAt: '2026-02-12T17:45:00Z',
+      completedAt: '2026-02-12T17:45:00Z',
+      closedAt: '2026-02-12T17:45:00Z'
+    };
+    this.requests.set(closedRequest.id, closedRequest);
+
+    const closedQuote: Quote = {
+      id: 'quote_closed_01',
+      requestId: closedRequest.id,
+      version: 1,
+      laborPrice: 200,
+      travelPrice: 50,
+      materialCost: 0,
+      materialItems: [],
+      materialJustification: '',
+      totalPrice: 250,
+      estimatedDuration: '1 h 30',
+      estimatedTravelMinutes: 18,
+      notes: 'Débouchage haute pression terminé.',
+      status: 'ACCEPTED',
+      createdAt: '2026-02-11T10:00:00Z',
+      acceptedAt: '2026-02-11T10:30:00Z'
+    };
+    this.quotes.set(closedQuote.id, closedQuote);
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/models.dart';
@@ -5,11 +6,23 @@ import '../services/api_service.dart';
 import '../services/location_service.dart';
 import '../i18n/app_localizations.dart';
 import '../theme/app_colors.dart';
+import '../widgets/casablanca_map_view.dart';
 
 class CreateRequestScreen extends StatefulWidget {
   final ProviderProfileModel provider;
+  final double? initialLat;
+  final double? initialLon;
+  final String? initialDistrict;
+  final bool isInitialGps;
 
-  const CreateRequestScreen({super.key, required this.provider});
+  const CreateRequestScreen({
+    super.key,
+    required this.provider,
+    this.initialLat,
+    this.initialLon,
+    this.initialDistrict,
+    this.isInitialGps = false,
+  });
 
   @override
   State<CreateRequestScreen> createState() => _CreateRequestScreenState();
@@ -30,7 +43,15 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   String _district = 'Bourgogne';
   bool _isSubmitting = false;
   bool _isLocating = false;
-  LocationResult? _requestLocation;
+
+  double _selectedLat = 33.5975;
+  double _selectedLon = -7.6438;
+  bool _hasCustomOrGpsLocation = false;
+  bool _isRealGps = false;
+
+  Map<String, dynamic>? _tripEstimate;
+  bool _isEstimatingTrip = false;
+
   final _imagePicker = ImagePicker();
   final List<XFile> _problemImages = [];
 
@@ -40,7 +61,24 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
     _selectedCategoryId = widget.provider.trades.isNotEmpty
         ? widget.provider.trades.first
         : 'Plomberie';
+    if (widget.initialDistrict != null && widget.initialDistrict!.isNotEmpty) {
+      _district = widget.initialDistrict!;
+    }
+    if (widget.initialLat != null && widget.initialLon != null) {
+      _selectedLat = widget.initialLat!;
+      _selectedLon = widget.initialLon!;
+      _hasCustomOrGpsLocation = true;
+      _isRealGps = widget.isInitialGps;
+    }
     _loadReferenceData();
+  }
+
+  @override
+  void dispose() {
+    _customTitleController.dispose();
+    _descController.dispose();
+    _addressController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadReferenceData() async {
@@ -65,13 +103,55 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
             _selectedNeedId = matchingCat.predefinedNeeds.first.id;
           }
         }
-        if (dists.isNotEmpty && !dists.any((d) => d.nameFr == _district)) {
-          _district = dists.first.nameFr;
+        if (dists.isNotEmpty) {
+          final foundDist =
+              dists.where((d) => d.nameFr == _district).firstOrNull ??
+              dists.first;
+          _district = foundDist.nameFr;
+          if (!_hasCustomOrGpsLocation) {
+            _selectedLat = foundDist.latitude;
+            _selectedLon = foundDist.longitude;
+          }
         }
         _isLoadingData = false;
       });
+
+      if (!_isRealGps) {
+        final gps = await LocationService.getCurrentPosition();
+        if (mounted && gps != null) {
+          setState(() {
+            _selectedLat = gps.latitude;
+            _selectedLon = gps.longitude;
+            _hasCustomOrGpsLocation = true;
+            _isRealGps = true;
+          });
+        }
+      }
+      await _refreshTripEstimate();
     } catch (e) {
       if (mounted) setState(() => _isLoadingData = false);
+    }
+  }
+
+  Future<void> _refreshTripEstimate() async {
+    if (!mounted) return;
+    setState(() => _isEstimatingTrip = true);
+    try {
+      final est = await ApiService.estimateTrip(
+        originLat: _selectedLat,
+        originLon: _selectedLon,
+        destLat: widget.provider.latitude,
+        destLon: widget.provider.longitude,
+        displacementMode: _displacementMode,
+      );
+      if (mounted) {
+        setState(() {
+          _tripEstimate = est;
+          _isEstimatingTrip = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isEstimatingTrip = false);
     }
   }
 
@@ -88,6 +168,12 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
     if (need == null) return _customTitleController.text.trim();
     return AppI18n.isArabic ? need.titleAr : need.titleFr;
   }
+
+  bool get _isOutsideCasablanca =>
+      _selectedLat < 33.4 ||
+      _selectedLat > 33.8 ||
+      _selectedLon < -7.8 ||
+      _selectedLon > -7.3;
 
   @override
   Widget build(BuildContext context) {
@@ -183,7 +269,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     ),
                     const SizedBox(height: 16),
 
-                    // 1. Catégorie de métier (depuis BDD)
+                    // 1. Catégorie de métier
                     _buildLabel(AppI18n.selectCategoryLabel),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -232,7 +318,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     ),
                     const SizedBox(height: 14),
 
-                    // 2. Liste déroulante rapide pour le titre du besoin selon le métier (Gain de temps)
+                    // 2. Liste déroulante rapide pour le titre
                     _buildLabel(AppI18n.selectQuickNeedLabel),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -332,31 +418,88 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                           label: const Text('Choisir des photos'),
                         ),
                         OutlinedButton.icon(
-                          onPressed: _isSubmitting
-                              ? null
-                              : () => _takeProblemPhoto(),
+                          onPressed: _isSubmitting ? null : _takeProblemPhoto,
                           icon: const Icon(Icons.add_a_photo_outlined),
                           label: const Text('Prendre une photo'),
                         ),
-                        ..._problemImages.asMap().entries.map(
-                          (entry) => InputChip(
-                            avatar: const Icon(Icons.image_outlined, size: 16),
-                            label: Text('Photo ${entry.key + 1}'),
-                            onDeleted: () => setState(
-                              () => _problemImages.removeAt(entry.key),
-                            ),
-                          ),
-                        ),
                       ],
                     ),
+                    if (_problemImages.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        height: 88,
+                        child: ListView.builder(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _problemImages.length,
+                          itemBuilder: (ctx, i) {
+                            final img = _problemImages[i];
+                            return Stack(
+                              children: [
+                                Container(
+                                  width: 88,
+                                  height: 88,
+                                  margin: const EdgeInsets.only(right: 10),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: AppColors.slate300,
+                                    ),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(11),
+                                    child: FutureBuilder<Uint8List>(
+                                      future: img.readAsBytes(),
+                                      builder: (_, snap) {
+                                        if (!snap.hasData) {
+                                          return const Center(
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          );
+                                        }
+                                        return Image.memory(
+                                          snap.data!,
+                                          fit: BoxFit.cover,
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  top: 4,
+                                  right: 14,
+                                  child: GestureDetector(
+                                    onTap: () => setState(
+                                      () => _problemImages.removeAt(i),
+                                    ),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(2),
+                                      decoration: const BoxDecoration(
+                                        color: Colors.black87,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: const Icon(
+                                        Icons.close,
+                                        color: Colors.white,
+                                        size: 14,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 6),
                     const Text(
-                      'Vous pourrez aussi envoyer des photos ou un message vocal dans la discussion.',
+                      'Les photos seront jointes à la demande et visibles côté client et côté artisan.',
                       style: TextStyle(fontSize: 11, color: AppColors.slate500),
                     ),
                     const SizedBox(height: 14),
 
-                    // 4. Mode de déplacement + Explication tarifaire claire
+                    // 4. Mode de déplacement
                     _buildLabel(AppI18n.displacementTitle),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -393,15 +536,16 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                             ),
                           ],
                           onChanged: (val) {
-                            if (val != null)
+                            if (val != null) {
                               setState(() => _displacementMode = val);
+                              _refreshTripEstimate();
+                            }
                           },
                         ),
                       ),
                     ),
                     const SizedBox(height: 8),
 
-                    // Encadré explicatif du tarif selon le mode de déplacement
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
@@ -437,7 +581,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     ),
                     const SizedBox(height: 14),
 
-                    // 5. Quartier Casablanca (depuis BDD)
+                    // 5. Quartier Casablanca
                     _buildLabel(AppI18n.districtLabel),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -466,14 +610,203 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                               )
                               .toList(),
                           onChanged: (val) {
-                            if (val != null) setState(() => _district = val);
+                            if (val != null) {
+                              final found = _districts
+                                  .where((d) => d.nameFr == val)
+                                  .firstOrNull;
+                              setState(() {
+                                _district = val;
+                                if (found != null && !_hasCustomOrGpsLocation) {
+                                  _selectedLat = found.latitude;
+                                  _selectedLon = found.longitude;
+                                }
+                              });
+                              _refreshTripEstimate();
+                            }
                           },
                         ),
                       ),
                     ),
                     const SizedBox(height: 14),
 
-                    // 6. Adresse exacte
+                    // 6. Position actuelle & Carte OSM interactive pour régler la position
+                    _buildLabel(
+                      AppI18n.isArabic
+                          ? 'تحديد الموقع على خريطة OpenStreetMap :'
+                          : 'Position de la demande (carte OSM interactive) :',
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.emerald,
+                          ),
+                          onPressed: _isLocating
+                              ? null
+                              : _captureRequestLocation,
+                          icon: _isLocating
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.my_location, size: 17),
+                          label: Text(
+                            _isRealGps
+                                ? 'Actualiser ma position GPS'
+                                : AppI18n.requestLocationButton,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            final found = _districts
+                                .where((d) => d.nameFr == _district)
+                                .firstOrNull;
+                            if (found == null) return;
+                            setState(() {
+                              _selectedLat = found.latitude;
+                              _selectedLon = found.longitude;
+                              _hasCustomOrGpsLocation = true;
+                              _isRealGps = false;
+                            });
+                            _refreshTripEstimate();
+                          },
+                          icon: const Icon(Icons.location_city, size: 16),
+                          label: Text(
+                            'Centrer sur $_district',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    CasablancaMapView(
+                      height: 240,
+                      providers: const [],
+                      onProviderSelected: (_) {},
+                      isPickerMode: true,
+                      isGpsActive: _isRealGps,
+                      userLat: _selectedLat,
+                      userLon: _selectedLon,
+                      destinationLat: widget.provider.latitude,
+                      destinationLon: widget.provider.longitude,
+                      destinationLabel: widget.provider.publicName,
+                      onLocationPicked: (lat, lon) {
+                        setState(() {
+                          _selectedLat = lat;
+                          _selectedLon = lon;
+                          _hasCustomOrGpsLocation = true;
+                        });
+                        _refreshTripEstimate();
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Position sélectionnée : ${_selectedLat.toStringAsFixed(5)}, ${_selectedLon.toStringAsFixed(5)}'
+                      '${_isRealGps ? ' (GPS)' : ''}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.slate600,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (_isOutsideCasablanca)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 4),
+                        child: Text(
+                          'Position hors zone Grand Casablanca détectée — vous pouvez toucher la carte pour déplacer le repère sur Casablanca si besoin.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.amberText,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+
+                    // Estimation automatique trajet / durée / coût déplacement
+                    if (_tripEstimate != null || _isEstimatingTrip)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: AppColors.emerald.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: _isEstimatingTrip
+                            ? const Row(
+                                children: [
+                                  SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    'Calcul de l’estimation trajet...',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.route,
+                                        color: AppColors.emerald,
+                                        size: 18,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        AppI18n.estimatedTripTitle,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12.5,
+                                          color: AppColors.slate900,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      _EstBadge(
+                                        label: 'Trajet',
+                                        value:
+                                            '${_tripEstimate!['drivingDistanceKm'] ?? 0} km',
+                                      ),
+                                      _EstBadge(
+                                        label: 'Durée estimée',
+                                        value:
+                                            '${_tripEstimate!['durationMinutes'] ?? 0} min',
+                                      ),
+                                      _EstBadge(
+                                        label: 'Déplacement',
+                                        value:
+                                            '${_tripEstimate!['suggestedTravelCostMad'] ?? 0} MAD',
+                                        highlight: true,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                      ),
+                    const SizedBox(height: 14),
+
+                    // 7. Adresse exacte
                     _buildLabel(AppI18n.exactAddressLabel),
                     TextField(
                       controller: _addressController,
@@ -491,30 +824,6 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: _isLocating ? null : _captureRequestLocation,
-                      icon: _isLocating
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.my_location),
-                      label: Text(
-                        _requestLocation == null
-                            ? AppI18n.requestLocationButton
-                            : AppI18n.requestLocationSaved,
-                      ),
-                    ),
-                    if (_requestLocation != null)
-                      Text(
-                        AppI18n.requestLocationPrivacy,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.slate500,
-                        ),
-                      ),
                     const SizedBox(height: 10),
 
                     Container(
@@ -601,7 +910,31 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
 
     setState(() => _isSubmitting = true);
     try {
-      final request = await ApiService.createRequest(
+      final uploadedUrls = <String>[];
+      var failedUploads = 0;
+      for (final image in _problemImages) {
+        try {
+          final rawName = image.name.isNotEmpty ? image.name : 'photo.jpg';
+          final filename = rawName.contains('.') ? rawName : '$rawName.jpg';
+          final ext = filename.split('.').last.toLowerCase();
+          final mimeType =
+              (image.mimeType != null && image.mimeType!.startsWith('image/'))
+              ? image.mimeType!
+              : (ext == 'png'
+                    ? 'image/png'
+                    : (ext == 'webp' ? 'image/webp' : 'image/jpeg'));
+          final mediaUrl = await ApiService.uploadMedia(
+            bytes: await image.readAsBytes(),
+            filename: filename,
+            mimeType: mimeType,
+          );
+          uploadedUrls.add(mediaUrl);
+        } catch (_) {
+          failedUploads++;
+        }
+      }
+
+      await ApiService.createRequest(
         providerId: widget.provider.id,
         title: title,
         description: _descController.text.trim().isNotEmpty
@@ -613,41 +946,24 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
         exactAddress: _addressController.text.trim().isNotEmpty
             ? _addressController.text.trim()
             : 'Quartier $_district, Casablanca',
-        latitude: _requestLocation?.latitude,
-        longitude: _requestLocation?.longitude,
+        photos: uploadedUrls,
+        latitude: _selectedLat,
+        longitude: _selectedLon,
       );
-      var mediaError = false;
-      for (final image in _problemImages) {
-        try {
-          final ext = image.name.split('.').last.toLowerCase();
-          final mediaUrl = await ApiService.uploadMedia(
-            bytes: await image.readAsBytes(),
-            filename: image.name,
-            mimeType: ext == 'png'
-                ? 'image/png'
-                : (ext == 'webp' ? 'image/webp' : 'image/jpeg'),
-          );
-          await ApiService.sendMessage(
-            request.id,
-            'Photo du problème',
-            attachmentUrl: mediaUrl,
-          );
-        } catch (_) {
-          mediaError = true;
-        }
-      }
-      if (mediaError) {
-        debugPrint('Certaines photos n’ont pas pu être jointes à la demande.');
-      }
+
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            AppI18n.isArabic
-                ? 'تم إرسال الطلب بنجاح!'
-                : 'Demande envoyée ! L\'artisan va vous proposer un devis.',
+            failedUploads > 0
+                ? 'Demande envoyée ($failedUploads photo(s) non téléversée(s)).'
+                : (AppI18n.isArabic
+                      ? 'تم إرسال الطلب بنجاح!'
+                      : 'Demande envoyée ! L\'artisan va vous proposer un devis.'),
           ),
-          backgroundColor: AppColors.emerald,
+          backgroundColor: failedUploads > 0
+              ? Colors.orange
+              : AppColors.emerald,
         ),
       );
       Navigator.pop(context);
@@ -671,19 +987,28 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
       if (location == null) {
         throw StateError('Impossible de récupérer votre position.');
       }
-      if (location.latitude < 33.4 ||
-          location.latitude > 33.8 ||
-          location.longitude < -7.8 ||
-          location.longitude > -7.3) {
-        throw StateError(
-          'La position doit se trouver dans la zone de Casablanca.',
-        );
-      }
-      if (mounted) setState(() => _requestLocation = location);
+      if (!mounted) return;
+      setState(() {
+        _selectedLat = location.latitude;
+        _selectedLon = location.longitude;
+        _hasCustomOrGpsLocation = true;
+        _isRealGps = true;
+      });
+      await _refreshTripEstimate();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppI18n.requestLocationSaved),
+          backgroundColor: AppColors.emerald,
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Bad state: ', '')),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } finally {
@@ -692,17 +1017,43 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   }
 
   Future<void> _pickProblemImage() async {
-    final images = await _imagePicker.pickMultiImage(imageQuality: 82);
-    if (!mounted || images.isEmpty) return;
-    setState(() => _problemImages.addAll(images));
+    try {
+      final images = await _imagePicker.pickMultiImage(
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 80,
+      );
+      if (!mounted || images.isEmpty) return;
+      setState(() => _problemImages.addAll(images));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Impossible de sélectionner les photos : $e')),
+        );
+      }
+    }
   }
 
   Future<void> _takeProblemPhoto() async {
-    final image = await _imagePicker.pickImage(
-      source: ImageSource.camera,
-      imageQuality: 82,
-    );
-    if (mounted && image != null) setState(() => _problemImages.add(image));
+    try {
+      final image = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 80,
+      );
+      if (mounted && image != null) setState(() => _problemImages.add(image));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Appareil photo indisponible sur cet appareil — utilisez « Choisir des photos ».',
+            ),
+          ),
+        );
+      }
+    }
   }
 
   Widget _buildLabel(String text) {
@@ -715,6 +1066,46 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
           fontSize: 13,
           color: AppColors.slate800,
         ),
+      ),
+    );
+  }
+}
+
+class _EstBadge extends StatelessWidget {
+  const _EstBadge({
+    required this.label,
+    required this.value,
+    this.highlight = false,
+  });
+
+  final String label;
+  final String value;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: highlight ? AppColors.emeraldBg : AppColors.slate50,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontSize: 10, color: AppColors.slate500),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 12.5,
+              color: highlight ? AppColors.emeraldText : AppColors.slate900,
+            ),
+          ),
+        ],
       ),
     );
   }

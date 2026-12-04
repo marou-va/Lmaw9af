@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/models.dart';
@@ -62,13 +63,20 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
 
   Future<String> _uploadImage(XFile image, {String purpose = 'portfolio'}) async {
     final bytes = await image.readAsBytes();
-    final ext = image.name.split('.').last.toLowerCase();
-    final mime = ext == 'png'
-        ? 'image/png'
-        : (ext == 'webp' ? 'image/webp' : 'image/jpeg');
+    final rawName = image.name.isNotEmpty ? image.name : 'photo.jpg';
+    final filename = rawName.contains('.') ? rawName : '$rawName.jpg';
+    final ext = filename.split('.').last.toLowerCase();
+    final mime =
+        (image.mimeType != null && image.mimeType!.startsWith('image/'))
+        ? image.mimeType!
+        : (ext == 'png'
+              ? 'image/png'
+              : (ext == 'webp'
+                    ? 'image/webp'
+                    : (ext == 'gif' ? 'image/gif' : 'image/jpeg')));
     return ApiService.uploadMedia(
       bytes: bytes,
-      filename: image.name,
+      filename: filename,
       mimeType: mime,
       purpose: purpose,
     );
@@ -84,7 +92,32 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
         ]),
       ),
     );
-    return source == null ? null : _picker.pickImage(source: source, imageQuality: 82);
+    if (source == null) return null;
+    try {
+      return await _picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 80,
+      );
+    } catch (_) {
+      if (source == ImageSource.camera) {
+        _toast('Appareil photo indisponible, ouverture de la galerie...');
+        try {
+          return await _picker.pickImage(
+            source: ImageSource.gallery,
+            maxWidth: 1600,
+            maxHeight: 1600,
+            imageQuality: 80,
+          );
+        } catch (e) {
+          _toast('Impossible de sélectionner la photo : $e');
+          return null;
+        }
+      }
+      _toast('Impossible de sélectionner la photo.');
+      return null;
+    }
   }
 
   Future<void> _pickVerificationImage(bool front) async {
@@ -155,6 +188,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     final title = TextEditingController();
     final description = TextEditingController();
     XFile? image;
+    Uint8List? previewBytes;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -167,10 +201,27 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
                 TextField(controller: title, onChanged: (_) => refresh(() {}), decoration: const InputDecoration(labelText: 'Titre du travail')),
                 TextField(controller: description, decoration: const InputDecoration(labelText: 'Description')),
                 const SizedBox(height: 12),
+                if (previewBytes != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.memory(
+                      previewBytes!,
+                      height: 130,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 OutlinedButton.icon(
                   onPressed: () async {
-                    image = await _chooseImage();
-                    refresh(() {});
+                    final picked = await _chooseImage();
+                    if (picked != null) {
+                      final bytes = await picked.readAsBytes();
+                      image = picked;
+                      previewBytes = bytes;
+                      refresh(() {});
+                    }
                   },
                   icon: const Icon(Icons.add_a_photo_outlined),
                   label: Text(image == null ? 'Prendre / choisir une photo' : image!.name),
@@ -196,17 +247,23 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     setState(() => _busy = true);
     try {
       final url = await _uploadImage(image!);
+      final fallbackTrade = _trade.text
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .firstOrNull;
+      final category = _profile?.trades.firstOrNull ?? fallbackTrade ?? 'Divers';
       final updated = await ApiService.addPortfolioItem(
         title: title.text.trim(),
         description: description.text.trim(),
         imageUrl: url,
-        serviceCategory: _profile?.trades.firstOrNull ?? _trade.text,
+        serviceCategory: category,
       );
       if (!mounted) return;
       setState(() => ApiService.currentProviderProfile = updated);
       _toast('Réalisation publiée sur votre profil.');
     } catch (e) {
-      _toast(e.toString());
+      _toast(e.toString().replaceFirst('Exception: ', ''));
     } finally {
       title.dispose();
       description.dispose();

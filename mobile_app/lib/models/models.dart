@@ -428,6 +428,33 @@ class LiveLocationModel {
   }
 }
 
+class TripEstimateModel {
+  final double crowDistanceKm;
+  final double drivingDistanceKm;
+  final int durationMinutes;
+  final double suggestedTravelCostMad;
+  final String? recommendedWorkDuration;
+
+  const TripEstimateModel({
+    required this.crowDistanceKm,
+    required this.drivingDistanceKm,
+    required this.durationMinutes,
+    required this.suggestedTravelCostMad,
+    this.recommendedWorkDuration,
+  });
+
+  factory TripEstimateModel.fromJson(Map<String, dynamic> json) {
+    return TripEstimateModel(
+      crowDistanceKm: (json['crowDistanceKm'] as num?)?.toDouble() ?? 0.0,
+      drivingDistanceKm: (json['drivingDistanceKm'] as num?)?.toDouble() ?? 0.0,
+      durationMinutes: (json['durationMinutes'] as num?)?.toInt() ?? 0,
+      suggestedTravelCostMad:
+          (json['suggestedTravelCostMad'] as num?)?.toDouble() ?? 0.0,
+      recommendedWorkDuration: json['recommendedWorkDuration']?.toString(),
+    );
+  }
+}
+
 class ServiceRequestModel {
   final String id;
   final String clientId;
@@ -438,6 +465,7 @@ class ServiceRequestModel {
   final String serviceCategory;
   final String title;
   final String description;
+  final List<String> photos;
   final String
   displacementMode; // 'MODE_A_CLIENT_MOVES', 'MODE_B_PROVIDER_MOVES', 'NO_TRAVEL'
   final String casablancaDistrict;
@@ -447,7 +475,12 @@ class ServiceRequestModel {
   final String status;
   final DelayDeclarationModel? delayInfo;
   final TravelOutcomeModel? travelOutcome;
+  final TripEstimateModel? tripEstimate;
   final String scheduledAt;
+  final String createdAt;
+  final String updatedAt;
+  final String? completedAt;
+  final String? closedAt;
   final QuoteModel? latestQuote;
 
   ServiceRequestModel({
@@ -460,6 +493,7 @@ class ServiceRequestModel {
     required this.serviceCategory,
     required this.title,
     required this.description,
+    this.photos = const [],
     required this.displacementMode,
     required this.casablancaDistrict,
     required this.exactAddress,
@@ -468,7 +502,12 @@ class ServiceRequestModel {
     required this.status,
     this.delayInfo,
     this.travelOutcome,
+    this.tripEstimate,
     required this.scheduledAt,
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.completedAt,
+    this.closedAt,
     this.latestQuote,
   });
 
@@ -478,6 +517,10 @@ class ServiceRequestModel {
     'COMPLETED_BY_PROVIDER',
     'CLOSED_BY_CLIENT',
   ].contains(status);
+
+  bool get isClosed => ['CLOSED_BY_CLIENT', 'CANCELLED'].contains(status);
+
+  String? get closingDate => closedAt ?? completedAt;
 
   factory ServiceRequestModel.fromJson(Map<String, dynamic> json) {
     return ServiceRequestModel(
@@ -490,6 +533,12 @@ class ServiceRequestModel {
       serviceCategory: json['serviceCategory'] ?? '',
       title: json['title'] ?? '',
       description: json['description'] ?? '',
+      photos:
+          (json['photos'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const [],
       displacementMode: json['displacementMode'] ?? 'MODE_B_PROVIDER_MOVES',
       casablancaDistrict: json['casablancaDistrict'] ?? '',
       exactAddress: json['exactAddress'] ?? '[Adresse masquée]',
@@ -502,7 +551,14 @@ class ServiceRequestModel {
       travelOutcome: json['travelOutcome'] != null
           ? TravelOutcomeModel.fromJson(json['travelOutcome'])
           : null,
+      tripEstimate: json['tripEstimate'] != null
+          ? TripEstimateModel.fromJson(json['tripEstimate'])
+          : null,
       scheduledAt: json['scheduledAt'] ?? '',
+      createdAt: json['createdAt'] ?? '',
+      updatedAt: json['updatedAt'] ?? '',
+      completedAt: json['completedAt'],
+      closedAt: json['closedAt'],
       latestQuote: json['latestQuote'] != null
           ? QuoteModel.fromJson(json['latestQuote'])
           : null,

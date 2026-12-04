@@ -56,9 +56,19 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
             AppI18n.navArtisanRequests,
             style: const TextStyle(color: AppColors.slate900, fontWeight: FontWeight.bold, fontSize: 16),
           ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh, color: AppColors.emerald),
+              onPressed: _loadRequests,
+            ),
+          ],
         ),
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+        body: RefreshIndicator(
+          onRefresh: _loadRequests,
+          color: AppColors.emerald,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -147,13 +157,16 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                 )
               else
               ..._requests.map((r) {
+                final isClosed = r.isClosed;
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: Colors.white,
+                    color: isClosed ? const Color(0xFFF1F5F9) : Colors.white,
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.slate200),
+                    border: Border.all(
+                      color: isClosed ? AppColors.slate300 : AppColors.slate200,
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -163,17 +176,36 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                         children: [
                           Text(
                             r.serviceCategory,
-                            style: const TextStyle(color: AppColors.emerald, fontWeight: FontWeight.bold, fontSize: 12),
+                            style: TextStyle(
+                              color: isClosed
+                                  ? AppColors.slate500
+                                  : AppColors.emerald,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
                           ),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
                             decoration: BoxDecoration(
-                              color: AppColors.slate100,
+                              color: isClosed
+                                  ? AppColors.slate200
+                                  : AppColors.slate100,
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              AppI18n.translateStatus(r.status),
-                              style: const TextStyle(color: AppColors.slate800, fontSize: 10, fontWeight: FontWeight.bold),
+                              isClosed
+                                  ? '${AppI18n.closedBadgeLabel} • ${AppI18n.translateStatus(r.status)}'
+                                  : AppI18n.translateStatus(r.status),
+                              style: TextStyle(
+                                color: isClosed
+                                    ? AppColors.slate600
+                                    : AppColors.slate800,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
@@ -181,22 +213,109 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                       const SizedBox(height: 4),
                       Text(
                         r.title,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: isClosed
+                              ? AppColors.slate600
+                              : AppColors.slate900,
+                        ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         r.description,
-                        style: const TextStyle(color: AppColors.slate600, fontSize: 12),
+                        style: const TextStyle(
+                          color: AppColors.slate600,
+                          fontSize: 12,
+                        ),
                       ),
                       if (r.clientName != null) ...[
                         const SizedBox(height: 4),
-                        Text('Client : ${r.clientName}', style: const TextStyle(color: AppColors.slate700, fontSize: 12, fontWeight: FontWeight.w600)),
+                        Text(
+                          'Client : ${r.clientName}',
+                          style: const TextStyle(
+                            color: AppColors.slate700,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ],
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 2,
+                        children: [
+                          Text(
+                            '${AppI18n.openedAtLabel} : ${AppI18n.formatDateTime(r.createdAt)}',
+                            style: const TextStyle(
+                              color: AppColors.slate500,
+                              fontSize: 11,
+                            ),
+                          ),
+                          if (isClosed && r.closingDate != null)
+                            Text(
+                              '${AppI18n.closedAtLabel} : ${AppI18n.formatDateTime(r.closingDate)}',
+                              style: const TextStyle(
+                                color: AppColors.slate600,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 11,
+                              ),
+                            ),
+                        ],
+                      ),
                       const SizedBox(height: 6),
                       Text(
                         'Quartier : ${r.casablancaDistrict} • Mode : ${r.displacementMode}',
-                        style: const TextStyle(color: AppColors.slate500, fontSize: 11),
+                        style: const TextStyle(
+                          color: AppColors.slate500,
+                          fontSize: 11,
+                        ),
                       ),
+                      if (r.tripEstimate != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Trajet estimé : ~${r.tripEstimate!.drivingDistanceKm} km • ${r.tripEstimate!.durationMinutes} min'
+                          '${r.displacementMode == 'MODE_B_PROVIDER_MOVES' ? ' • Dépl. suggéré ~${r.tripEstimate!.suggestedTravelCostMad.toInt()} MAD' : ''}',
+                          style: TextStyle(
+                            color: isClosed
+                                ? AppColors.slate500
+                                : AppColors.emeraldText,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      if (r.photos.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 48,
+                          child: ListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: r.photos.length,
+                            itemBuilder: (_, pIdx) => Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.network(
+                                  ApiService.mediaUrl(r.photos[pIdx]),
+                                  width: 56,
+                                  height: 48,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (context, error, stackTrace) => Container(
+                                    width: 56,
+                                    height: 48,
+                                    color: AppColors.slate200,
+                                    child: const Icon(
+                                      Icons.image_outlined,
+                                      size: 18,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
 
                       Row(
@@ -204,16 +323,34 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                           Expanded(
                             child: ElevatedButton.icon(
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.emerald,
+                                backgroundColor: isClosed
+                                    ? AppColors.slate500
+                                    : AppColors.emerald,
                                 foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
                               ),
-                              icon: const Icon(Icons.calculate_outlined, size: 16),
-                              label: const Text('Ouvrir la demande', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              icon: const Icon(
+                                Icons.calculate_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                isClosed
+                                    ? 'Consulter (Fermée)'
+                                    : 'Ouvrir la demande',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                               onPressed: () async {
                                 await Navigator.push(
                                   context,
-                                  MaterialPageRoute(builder: (_) => RequestDetailScreen(request: r)),
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        RequestDetailScreen(request: r),
+                                  ),
                                 );
                                 _loadRequests();
                               },
@@ -227,6 +364,7 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
               }),
             ],
           ),
+        ),
         ),
       ),
     );

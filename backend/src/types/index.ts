@@ -113,8 +113,17 @@ export interface ServiceRequest {
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  closedAt?: string;
   disputeReason?: string;
   travelOutcome?: TravelOutcome;
+}
+
+export interface TripEstimate {
+  crowDistanceKm: number;
+  drivingDistanceKm: number;
+  durationMinutes: number;
+  suggestedTravelCostMad: number;
+  recommendedWorkDuration?: string;
 }
 
 export type QuoteStatus = 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'SUPERSEDED';
