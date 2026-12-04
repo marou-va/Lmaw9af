@@ -778,9 +778,9 @@ export default function Lmaw9afApp() {
                       {prov.portfolio && prov.portfolio.length > 0 && (
                         <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
                           {prov.portfolio.map((item: any) => (
-                            <img 
-                              key={item.id} 
-                              src={resolveMediaUrl(item.imageUrl)} 
+                            <img
+                              key={item.id}
+                              src={resolveMediaUrl(item.imageUrl)}
                               alt={item.title}
                               className="w-14 h-14 rounded-lg object-cover border border-slate-200"
                               title={item.title}
