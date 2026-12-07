@@ -16,6 +16,7 @@ interface OsmMapProps {
   height?: string;
   markers?: OsmMarker[];
   polyline?: Array<[number, number]>;
+  autoFitKey?: string | number;
   onPickLocation?: (lat: number, lon: number) => void;
 }
 
@@ -58,11 +59,15 @@ export default function OsmMap({
   height = '280px',
   markers = [],
   polyline = [],
+  autoFitKey,
   onPickLocation,
 }: OsmMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const layerGroupRef = useRef<any>(null);
+  const hasFittedRef = useRef(false);
+  const lastAutoFitKeyRef = useRef<string | number | null>(null);
+  const lastCenterRef = useRef<[number, number] | null>(null);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -81,6 +86,7 @@ export default function OsmMap({
         }).addTo(map);
         layerGroupRef.current = L.layerGroup().addTo(map);
         mapRef.current = map;
+        lastCenterRef.current = [centerLat, centerLon];
         setReady(true);
       })
       .catch(() => {});
@@ -91,6 +97,9 @@ export default function OsmMap({
         mapRef.current.remove();
         mapRef.current = null;
         layerGroupRef.current = null;
+        hasFittedRef.current = false;
+        lastAutoFitKeyRef.current = null;
+        lastCenterRef.current = null;
       }
     };
   }, []);
@@ -130,7 +139,7 @@ export default function OsmMap({
       }).addTo(group);
     }
 
-    const boundsPoints: Array<[number, number]> = [];
+    const boundsPoints: Array<[number, number]> = [...polyline];
     for (const m of markers) {
       boundsPoints.push([m.lat, m.lon]);
       const color = m.color || '#059669';
@@ -145,12 +154,25 @@ export default function OsmMap({
       marker.bindPopup(`<strong>${m.label}</strong>`);
     }
 
-    if (boundsPoints.length > 1) {
-      map.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 15 });
+    const fitKeyChanged = autoFitKey !== undefined &&
+      autoFitKey !== lastAutoFitKeyRef.current;
+    if (!hasFittedRef.current || fitKeyChanged) {
+      if (boundsPoints.length > 1) {
+        map.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 15 });
+      } else {
+        map.setView([centerLat, centerLon], map.getZoom());
+      }
+      hasFittedRef.current = true;
+      lastAutoFitKeyRef.current = autoFitKey ?? null;
+      lastCenterRef.current = [centerLat, centerLon];
     } else {
-      map.setView([centerLat, centerLon], map.getZoom());
+      const lastCenter = lastCenterRef.current;
+      if (lastCenter && (lastCenter[0] !== centerLat || lastCenter[1] !== centerLon)) {
+        map.panTo([centerLat, centerLon]);
+      }
+      lastCenterRef.current = [centerLat, centerLon];
     }
-  }, [ready, centerLat, centerLon, markers, polyline]);
+  }, [ready, centerLat, centerLon, markers, polyline, autoFitKey]);
 
   return (
     <div

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -7,12 +8,13 @@ import '../services/location_service.dart';
 import '../i18n/app_localizations.dart';
 import '../theme/app_colors.dart';
 import '../widgets/casablanca_map_view.dart';
+import 'request_detail_screen.dart';
 
 class CreateRequestScreen extends StatefulWidget {
   final ProviderProfileModel provider;
   final double? initialLat;
   final double? initialLon;
-  final String? initialDistrict;
+  final String? initialAddress;
   final bool isInitialGps;
 
   const CreateRequestScreen({
@@ -20,7 +22,7 @@ class CreateRequestScreen extends StatefulWidget {
     required this.provider,
     this.initialLat,
     this.initialLon,
-    this.initialDistrict,
+    this.initialAddress,
     this.isInitialGps = false,
   });
 
@@ -37,7 +39,10 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   String? _selectedNeedId;
   final _customTitleController = TextEditingController();
   final _descController = TextEditingController();
-  final _addressController = TextEditingController();
+  final _materialsNeededController = TextEditingController();
+  String? _incidentAddress;
+  ServiceRequestModel? _activeRequest;
+  bool _checkingExistingRequest = true;
 
   String _displacementMode = 'MODE_B_PROVIDER_MOVES';
   String _district = 'Bourgogne';
@@ -46,11 +51,15 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
 
   double _selectedLat = 33.5975;
   double _selectedLon = -7.6438;
+  double? _clientLatitude;
+  double? _clientLongitude;
+  bool _incidentLocationChosen = false;
   bool _hasCustomOrGpsLocation = false;
   bool _isRealGps = false;
 
   Map<String, dynamic>? _tripEstimate;
   bool _isEstimatingTrip = false;
+  int _tripEstimateGeneration = 0;
 
   final _imagePicker = ImagePicker();
   final List<XFile> _problemImages = [];
@@ -61,15 +70,21 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
     _selectedCategoryId = widget.provider.trades.isNotEmpty
         ? widget.provider.trades.first
         : 'Plomberie';
-    if (widget.initialDistrict != null && widget.initialDistrict!.isNotEmpty) {
-      _district = widget.initialDistrict!;
-    }
     if (widget.initialLat != null && widget.initialLon != null) {
       _selectedLat = widget.initialLat!;
       _selectedLon = widget.initialLon!;
+      _clientLatitude = widget.isInitialGps ? widget.initialLat : null;
+      _clientLongitude = widget.isInitialGps ? widget.initialLon : null;
       _hasCustomOrGpsLocation = true;
       _isRealGps = widget.isInitialGps;
+      if (widget.initialAddress != null && widget.initialAddress!.isNotEmpty) {
+        _incidentAddress = widget.initialAddress;
+        _incidentLocationChosen = true;
+      } else if (widget.isInitialGps) {
+        _incidentAddress = 'Position GPS actuelle';
+      }
     }
+    unawaited(_checkForActiveRequest());
     _loadReferenceData();
   }
 
@@ -77,8 +92,41 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   void dispose() {
     _customTitleController.dispose();
     _descController.dispose();
-    _addressController.dispose();
+    _materialsNeededController.dispose();
     super.dispose();
+  }
+
+  Future<void> _checkForActiveRequest() async {
+    try {
+      final requests = await ApiService.getRequests();
+      final active = requests
+          .where(
+            (request) =>
+                request.providerId == widget.provider.id && !request.isClosed,
+          )
+          .firstOrNull;
+      if (mounted) setState(() => _activeRequest = active);
+    } catch (_) {
+      // The server enforces the same rule when the form is submitted.
+    } finally {
+      if (mounted) setState(() => _checkingExistingRequest = false);
+    }
+  }
+
+  void _selectNearestDistrict(double latitude, double longitude) {
+    if (_districts.isEmpty) return;
+    var nearest = _districts.first;
+    var nearestDistance = double.infinity;
+    for (final district in _districts) {
+      final distance =
+          (district.latitude - latitude) * (district.latitude - latitude) +
+          (district.longitude - longitude) * (district.longitude - longitude);
+      if (distance < nearestDistance) {
+        nearest = district;
+        nearestDistance = distance;
+      }
+    }
+    if (mounted) setState(() => _district = nearest.nameFr);
   }
 
   Future<void> _loadReferenceData() async {
@@ -120,11 +168,17 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
         final gps = await LocationService.getCurrentPosition();
         if (mounted && gps != null) {
           setState(() {
-            _selectedLat = gps.latitude;
-            _selectedLon = gps.longitude;
+            _clientLatitude = gps.latitude;
+            _clientLongitude = gps.longitude;
+            if (!_incidentLocationChosen) {
+              _selectedLat = gps.latitude;
+              _selectedLon = gps.longitude;
+              _incidentAddress = 'Position GPS pour l’intervention';
+            }
             _hasCustomOrGpsLocation = true;
             _isRealGps = true;
           });
+          _selectNearestDistrict(gps.latitude, gps.longitude);
         }
       }
       await _refreshTripEstimate();
@@ -135,6 +189,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
 
   Future<void> _refreshTripEstimate() async {
     if (!mounted) return;
+    final generation = ++_tripEstimateGeneration;
     setState(() => _isEstimatingTrip = true);
     try {
       final est = await ApiService.estimateTrip(
@@ -143,20 +198,40 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
         destLat: widget.provider.latitude,
         destLon: widget.provider.longitude,
         displacementMode: _displacementMode,
+        providerId: widget.provider.id,
       );
-      if (mounted) {
+      if (mounted && generation == _tripEstimateGeneration) {
         setState(() {
           _tripEstimate = est;
           _isEstimatingTrip = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _isEstimatingTrip = false);
+      if (mounted && generation == _tripEstimateGeneration) {
+        setState(() => _isEstimatingTrip = false);
+      }
     }
   }
 
   ServiceCategoryModel? get _currentCategory =>
       _categories.where((c) => c.id == _selectedCategoryId).firstOrNull;
+
+  List<List<double>> get _estimatedRoutePoints {
+    final rawPoints = _tripEstimate?['routePoints'];
+    if (rawPoints is! List) return const [];
+    return rawPoints
+        .whereType<List<dynamic>>()
+        .where(
+          (point) => point.length >= 2 && point[0] is num && point[1] is num,
+        )
+        .map(
+          (point) => [
+            (point[0] as num).toDouble(),
+            (point[1] as num).toDouble(),
+          ],
+        )
+        .toList();
+  }
 
   String _resolveTitle() {
     if (_selectedNeedId == 'CUSTOM' || _selectedNeedId == null) {
@@ -199,10 +274,12 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
             onPressed: () => Navigator.pop(context),
           ),
         ),
-        body: _isLoadingData
+        body: _isLoadingData || _checkingExistingRequest
             ? const Center(
                 child: CircularProgressIndicator(color: AppColors.emerald),
               )
+            : _activeRequest != null
+            ? _buildActiveRequestNotice(_activeRequest!)
             : SingleChildScrollView(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -407,6 +484,22 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     ),
                     const SizedBox(height: 14),
 
+                    _buildLabel(
+                      'Fournitures ou pièces nécessaires (facultatif)',
+                    ),
+                    TextField(
+                      controller: _materialsNeededController,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        hintText:
+                            'Indiquez les pièces déjà disponibles ou à prévoir…',
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
                     _buildLabel('Photos du problème (facultatif)'),
                     Wrap(
                       spacing: 8,
@@ -581,54 +674,6 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     ),
                     const SizedBox(height: 14),
 
-                    // 5. Quartier Casablanca
-                    _buildLabel(AppI18n.districtLabel),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.slate300),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: _districts.any((d) => d.nameFr == _district)
-                              ? _district
-                              : null,
-                          isExpanded: true,
-                          items: _districts
-                              .map(
-                                (d) => DropdownMenuItem(
-                                  value: d.nameFr,
-                                  child: Text(
-                                    AppI18n.isArabic
-                                        ? d.nameAr
-                                        : '${d.nameFr} (${d.zone})',
-                                    style: const TextStyle(fontSize: 13),
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (val) {
-                            if (val != null) {
-                              final found = _districts
-                                  .where((d) => d.nameFr == val)
-                                  .firstOrNull;
-                              setState(() {
-                                _district = val;
-                                if (found != null && !_hasCustomOrGpsLocation) {
-                                  _selectedLat = found.latitude;
-                                  _selectedLon = found.longitude;
-                                }
-                              });
-                              _refreshTripEstimate();
-                            }
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-
                     // 6. Position actuelle & Carte OSM interactive pour régler la position
                     _buildLabel(
                       AppI18n.isArabic
@@ -657,29 +702,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                                 )
                               : const Icon(Icons.my_location, size: 17),
                           label: Text(
-                            _isRealGps
-                                ? 'Actualiser ma position GPS'
-                                : AppI18n.requestLocationButton,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            final found = _districts
-                                .where((d) => d.nameFr == _district)
-                                .firstOrNull;
-                            if (found == null) return;
-                            setState(() {
-                              _selectedLat = found.latitude;
-                              _selectedLon = found.longitude;
-                              _hasCustomOrGpsLocation = true;
-                              _isRealGps = false;
-                            });
-                            _refreshTripEstimate();
-                          },
-                          icon: const Icon(Icons.location_city, size: 16),
-                          label: Text(
-                            'Centrer sur $_district',
+                            'Actualiser ma position',
                             style: const TextStyle(fontSize: 12),
                           ),
                         ),
@@ -687,24 +710,55 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     ),
                     const SizedBox(height: 8),
                     CasablancaMapView(
-                      height: 240,
+                      height: 320,
                       providers: const [],
                       onProviderSelected: (_) {},
                       isPickerMode: true,
+                      enableAddressSearch: true,
                       isGpsActive: _isRealGps,
                       userLat: _selectedLat,
                       userLon: _selectedLon,
+                      currentPositionLat: _clientLatitude,
+                      currentPositionLon: _clientLongitude,
                       destinationLat: widget.provider.latitude,
                       destinationLon: widget.provider.longitude,
                       destinationLabel: widget.provider.publicName,
+                      routePoints: _estimatedRoutePoints,
                       onLocationPicked: (lat, lon) {
                         setState(() {
                           _selectedLat = lat;
                           _selectedLon = lon;
                           _hasCustomOrGpsLocation = true;
+                          _incidentLocationChosen = true;
+                          _isRealGps = false;
+                          _incidentAddress =
+                              'Point choisi sur la carte (${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)})';
                         });
+                        _selectNearestDistrict(lat, lon);
                         _refreshTripEstimate();
                       },
+                      onAddressSelected: (lat, lon, address) {
+                        setState(() {
+                          _selectedLat = lat;
+                          _selectedLon = lon;
+                          _hasCustomOrGpsLocation = true;
+                          _incidentLocationChosen = true;
+                          _isRealGps = false;
+                          _incidentAddress = address;
+                        });
+                        _selectNearestDistrict(lat, lon);
+                        _refreshTripEstimate();
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      AppI18n.isArabic
+                          ? 'ابحث عن العنوان داخل الخريطة أو اضغط على نقطة مباشرة.'
+                          : 'Recherchez une adresse dans la carte ou touchez-la pour choisir un point.',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.slate500,
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -804,28 +858,6 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                                 ],
                               ),
                       ),
-                    const SizedBox(height: 14),
-
-                    // 7. Adresse exacte
-                    _buildLabel(AppI18n.exactAddressLabel),
-                    TextField(
-                      controller: _addressController,
-                      decoration: InputDecoration(
-                        hintText: AppI18n.isArabic
-                            ? 'مثال: 14 زنقة طه حسين، إقامة المنار، الطابق 3'
-                            : 'Ex: 14 Rue Taha Houceine, Résidence Al Manar, 3ème étage',
-                        filled: true,
-                        fillColor: Colors.white,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(
-                            color: AppColors.slate300,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
@@ -892,6 +924,50 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
     );
   }
 
+  Widget _buildActiveRequestNotice(ServiceRequestModel request) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.pending_actions,
+              color: AppColors.emerald,
+              size: 48,
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Vous avez déjà une demande ouverte avec ${widget.provider.publicName}.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Fermez-la ou signalez-la avant d’envoyer une nouvelle demande à cet artisan.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppColors.slate600),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => RequestDetailScreen(request: request),
+                  ),
+                );
+                _checkForActiveRequest();
+              },
+              icon: const Icon(Icons.open_in_new),
+              label: const Text('Ouvrir ma demande actuelle'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _submitRequest() async {
     final title = _resolveTitle();
     if (title.isEmpty) {
@@ -943,9 +1019,10 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
         serviceCategory: _selectedCategoryId,
         displacementMode: _displacementMode,
         casablancaDistrict: _district,
-        exactAddress: _addressController.text.trim().isNotEmpty
-            ? _addressController.text.trim()
-            : 'Quartier $_district, Casablanca',
+        incidentAddress:
+            _incidentAddress ??
+            'Point choisi sur la carte (${_selectedLat.toStringAsFixed(5)}, ${_selectedLon.toStringAsFixed(5)})',
+        materialsNeeded: _materialsNeededController.text.trim(),
         photos: uploadedUrls,
         latitude: _selectedLat,
         longitude: _selectedLon,
@@ -989,11 +1066,19 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
       }
       if (!mounted) return;
       setState(() {
-        _selectedLat = location.latitude;
-        _selectedLon = location.longitude;
+        _clientLatitude = location.latitude;
+        _clientLongitude = location.longitude;
+        if (!_incidentLocationChosen) {
+          _selectedLat = location.latitude;
+          _selectedLon = location.longitude;
+          _incidentAddress = 'Position GPS pour l’intervention';
+        }
         _hasCustomOrGpsLocation = true;
-        _isRealGps = true;
+        _isRealGps = !_incidentLocationChosen;
       });
+      if (!_incidentLocationChosen) {
+        _selectNearestDistrict(location.latitude, location.longitude);
+      }
       await _refreshTripEstimate();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

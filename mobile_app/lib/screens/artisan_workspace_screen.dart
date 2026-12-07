@@ -16,6 +16,46 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
   List<ServiceRequestModel> _requests = [];
   bool _loadingRequests = true;
   String? _loadError;
+  int _selectedFilter = 0;
+
+  List<ServiceRequestModel> get _visibleRequests => switch (_selectedFilter) {
+    0 => _requests.where((request) => !request.isClosed).toList(),
+    1 => _requests
+        .where((request) => request.isClosed && request.status != 'DISPUTE')
+        .toList(),
+    _ => _requests.where((request) => request.status == 'DISPUTE').toList(),
+  };
+
+  Widget _buildRequestFilters() {
+    final labels = AppI18n.isArabic
+        ? const ['المفتوحة', 'المغلقة', 'المبلغ عنها']
+        : const ['Ouvertes', 'Fermées', 'Signalées'];
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: List.generate(labels.length, (index) {
+          final selected = _selectedFilter == index;
+          return Padding(
+            padding: const EdgeInsetsDirectional.only(end: 8),
+            child: ChoiceChip(
+              label: Text(labels[index]),
+              selected: selected,
+              selectedColor: AppColors.emerald,
+              backgroundColor: Colors.white,
+              side: BorderSide(
+                color: selected ? AppColors.emerald : AppColors.slate300,
+              ),
+              labelStyle: TextStyle(
+                color: selected ? Colors.white : AppColors.slate700,
+                fontWeight: FontWeight.w600,
+              ),
+              onSelected: (_) => setState(() => _selectedFilter = index),
+            ),
+          );
+        }),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -131,6 +171,8 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.slate900),
               ),
               const SizedBox(height: 10),
+              _buildRequestFilters(),
+              const SizedBox(height: 10),
 
               if (_loadingRequests)
                 const Center(child: Padding(
@@ -148,15 +190,19 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                     label: Text(_loadError!),
                   ),
                 )
-              else if (_requests.isEmpty)
-                const Center(
+              else if (_visibleRequests.isEmpty)
+                Center(
                   child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text('Aucune demande reçue pour le moment.'),
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      _requests.isEmpty
+                          ? 'Aucune demande reçue pour le moment.'
+                          : 'Aucune demande dans cette catégorie.',
+                    ),
                   ),
                 )
               else
-              ..._requests.map((r) {
+              ..._visibleRequests.map((r) {
                 final isClosed = r.isClosed;
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
@@ -174,37 +220,37 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            r.serviceCategory,
-                            style: TextStyle(
-                              color: isClosed
-                                  ? AppColors.slate500
-                                  : AppColors.emerald,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
+                          Expanded(
+                            child: Text(
+                              r.serviceCategory,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: isClosed ? AppColors.slate500 : AppColors.emerald,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
                             ),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isClosed
-                                  ? AppColors.slate200
-                                  : AppColors.slate100,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              isClosed
-                                  ? '${AppI18n.closedBadgeLabel} • ${AppI18n.translateStatus(r.status)}'
-                                  : AppI18n.translateStatus(r.status),
-                              style: TextStyle(
-                                color: isClosed
-                                    ? AppColors.slate600
-                                    : AppColors.slate800,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: isClosed ? AppColors.slate200 : AppColors.slate100,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                isClosed
+                                    ? '${AppI18n.closedBadgeLabel} • ${AppI18n.translateStatus(r.status)}'
+                                    : AppI18n.translateStatus(r.status),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isClosed ? AppColors.slate600 : AppColors.slate800,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
                           ),

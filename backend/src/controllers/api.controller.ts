@@ -6,6 +6,9 @@ import { GeoService, CASABLANCA_DISTRICTS } from '../services/geo.service';
 import { QuoteRecommendationService } from '../services/quote-recommendation.service';
 import { KafkaService } from '../services/kafka.service';
 import { StorageService } from '../services/storage.service';
+import { OsmRoutingService } from '../services/osm-routing.service';
+import { CloudinaryService } from '../services/cloudinary.service';
+import { NominatimService } from '../services/nominatim.service';
 import multer from 'multer';
 import { 
   ServiceRequest, 
@@ -15,7 +18,8 @@ import {
   AdminAuditLog, 
   DisplacementMode, 
   RequestStatus,
-  UserRole
+  UserRole,
+  ProviderProfile
 } from '../types';
 
 export const apiRouter = Router();
@@ -27,7 +31,7 @@ const mediaUpload = multer({
 });
 
 apiRouter.post('/media/upload', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
-  mediaUpload.single('file')(req, res, (uploadErr: any) => {
+  mediaUpload.single('file')(req, res, async (uploadErr: any) => {
     if (uploadErr) {
       if (uploadErr.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({ error: 'Fichier trop volumineux (max 25 Mo).' });
@@ -73,8 +77,47 @@ apiRouter.post('/media/upload', authMiddleware, (req: AuthenticatedRequest, res:
     if (purpose === 'verification' && req.user!.role !== 'PROVIDER') {
       return res.status(403).json({ error: 'Réservé aux comptes artisans.' });
     }
-    const saved = StorageService.saveFile(file.buffer, file.originalname, purpose === 'verification');
-    res.status(201).json({ url: saved.fileUrl, filename: saved.filename, mimeType: file.mimetype });
+    try {
+      const isImage = file.mimetype.toLowerCase().startsWith('image/') ||
+        (file.mimetype === 'application/octet-stream' &&
+          ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif'].includes(ext));
+      const imageMimeType = file.mimetype.toLowerCase().startsWith('image/')
+        ? file.mimetype
+        : ({
+            jpg: 'image/jpeg',
+            jpeg: 'image/jpeg',
+            png: 'image/png',
+            webp: 'image/webp',
+            gif: 'image/gif',
+            heic: 'image/heic',
+            heif: 'image/heif',
+            avif: 'image/avif',
+          } as Record<string, string>)[ext] || 'image/jpeg';
+      const cloudinaryFile = isImage && purpose !== 'verification'
+        ? await CloudinaryService.uploadImage(
+            file.buffer,
+            file.originalname,
+            imageMimeType,
+          )
+        : null;
+      const saved = cloudinaryFile ?? StorageService.saveFile(
+        file.buffer,
+        file.originalname,
+        purpose === 'verification',
+      );
+      res.status(201).json({
+        url: saved.fileUrl,
+        filename: saved.filename,
+        mimeType: file.mimetype,
+      });
+    } catch (error) {
+      console.error('Media upload failed:', error);
+      res.status(500).json({
+        error: error instanceof Error
+          ? `Échec du téléversement : ${error.message}`
+          : 'Impossible d’enregistrer la photo. Réessayez.',
+      });
+    }
   });
 });
 
@@ -163,9 +206,11 @@ apiRouter.post('/auth/google', async (req, res) => {
 // Connexion rapide de démo (Fatima Zahra, Si Brahim, Admin)
 apiRouter.post('/auth/demo-login', async (req, res) => {
   const { userType } = req.body; // 'client' | 'provider' | 'admin'
+  if (userType === 'admin') {
+    return res.status(403).json({ error: 'Connectez-vous avec les identifiants administrateur.' });
+  }
   let targetEmail = 'fatima.zahra@gmail.com';
   if (userType === 'provider') targetEmail = 'brahim.plomberie@gmail.com';
-  if (userType === 'admin') targetEmail = 'admin@lmaw9af.ma';
 
   const user = db.findUserByEmail(targetEmail);
   if (!user) return res.status(404).json({ error: 'Utilisateur de démo introuvable.' });
@@ -195,8 +240,22 @@ apiRouter.get('/geo/casablanca/districts', (req, res) => {
   res.json(CASABLANCA_DISTRICTS);
 });
 
-apiRouter.post('/geo/estimate-trip', (req, res) => {
-  const { originLat, originLon, destLat, destLon, displacementMode } = req.body;
+apiRouter.get('/geo/search-address', authMiddleware, roleGuard(['CLIENT', 'PROVIDER']), async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (query.length < 3 || query.length > 180) {
+    return res.status(400).json({ error: 'Saisissez une adresse de 3 à 180 caractères.' });
+  }
+  try {
+    res.json(await NominatimService.searchCasablancaAddress(query));
+  } catch (error) {
+    res.status(502).json({
+      error: error instanceof Error ? error.message : 'Recherche d’adresse indisponible.',
+    });
+  }
+});
+
+apiRouter.post('/geo/estimate-trip', async (req, res) => {
+  const { originLat, originLon, destLat, destLon, displacementMode, providerId } = req.body;
   const oLat = Number(originLat);
   const oLon = Number(originLon);
   const dLat = Number(destLat);
@@ -205,27 +264,56 @@ apiRouter.post('/geo/estimate-trip', (req, res) => {
     return res.status(400).json({ error: 'Coordonnées de départ et d\'arrivée requises.' });
   }
 
-  const crowDistanceKm = GeoService.calculateDistanceKm(oLat, oLon, dLat, dLon);
-  const route = GeoService.estimateDrivingTimeAndDistance(crowDistanceKm);
+  const provider = typeof providerId === 'string' ? db.findProviderById(providerId) : undefined;
+  const providerPosition = provider
+    ? getProviderRoutingPosition(provider)
+    : { latitude: dLat, longitude: dLon };
   const noTravel = displacementMode === 'NO_TRAVEL';
   const clientMoves = displacementMode === 'MODE_A_CLIENT_MOVES';
-  const suggestedCost = noTravel || clientMoves ? 0 : GeoService.suggestTravelCost(route.drivingDistanceKm);
+  const routeOrigin = displacementMode === 'MODE_B_PROVIDER_MOVES'
+    ? providerPosition
+    : { latitude: oLat, longitude: oLon };
+  const routeDestination = displacementMode === 'MODE_B_PROVIDER_MOVES'
+    ? { latitude: oLat, longitude: oLon }
+    : providerPosition;
+  const crowDistanceKm = GeoService.calculateDistanceKm(
+    routeOrigin.latitude,
+    routeOrigin.longitude,
+    routeDestination.latitude,
+    routeDestination.longitude,
+  );
+  const roadRoute = noTravel
+    ? null
+    : await OsmRoutingService.getDrivingRoute(
+        routeOrigin.latitude,
+        routeOrigin.longitude,
+        routeDestination.latitude,
+        routeDestination.longitude,
+      );
+  const fallbackRoute = GeoService.estimateDrivingTimeAndDistance(crowDistanceKm);
+  const drivingDistanceKm = roadRoute?.distanceKm ?? fallbackRoute.drivingDistanceKm;
+  const durationMinutes = roadRoute?.durationMinutes ?? fallbackRoute.durationMinutes;
+  const suggestedCost = noTravel || clientMoves
+    ? 0
+    : GeoService.suggestTravelCost(drivingDistanceKm);
 
   res.json({
     crowDistanceKm,
-    drivingDistanceKm: noTravel ? 0 : route.drivingDistanceKm,
-    durationMinutes: noTravel ? 0 : route.durationMinutes,
-    suggestedTravelCostMad: suggestedCost
+    drivingDistanceKm: noTravel ? 0 : drivingDistanceKm,
+    durationMinutes: noTravel ? 0 : durationMinutes,
+    suggestedTravelCostMad: suggestedCost,
+    routePoints: roadRoute?.points ?? null,
+    routeSource: roadRoute ? 'OPENSTREETMAP' : 'ESTIMATE',
   });
 });
 
 // -----------------------------------------------------------------------------
-// 3. RECHERCHE D'ARTISANS & KNN (K-NEAREST NEIGHBORS K=3)
+// 3. RECHERCHE D'ARTISANS & KNN (K-NEAREST NEIGHBORS K=5)
 // -----------------------------------------------------------------------------
-// Endpoint KNN : Les K plus proches artisans (par défaut K=3)
+// Endpoint KNN : Les K plus proches artisans (par défaut K=5)
 apiRouter.get('/providers/knn', (req, res) => {
   const { userLat, userLon, trade, k } = req.query;
-  const kLimit = Math.max(1, Math.min(20, Number(k) || 3));
+  const kLimit = Math.max(1, Math.min(20, Number(k) || 5));
 
   if (!userLat || !userLon) {
     return res.status(400).json({ error: 'Coordonnées GPS utilisateur (userLat, userLon) obligatoires pour KNN.' });
@@ -257,12 +345,13 @@ apiRouter.get('/providers/knn', (req, res) => {
         ...p,
         latitude: blurred.lat,
         longitude: blurred.lon,
+        ...getProviderRequestCounts(p.id),
         distanceKm,
         drivingEstimate: driving
       };
     })
     .sort((a, b) => a.distanceKm - b.distanceKm)
-    .slice(0, kLimit); // K = 3 plus proches voisins
+    .slice(0, kLimit); // K plus proches voisins
 
   res.json({
     k: kLimit,
@@ -316,6 +405,7 @@ apiRouter.get('/providers/search', (req, res) => {
       ...p,
       latitude: blurred.lat,
       longitude: blurred.lon,
+      ...getProviderRequestCounts(p.id),
       distanceKm,
       drivingEstimate
     };
@@ -327,6 +417,22 @@ apiRouter.get('/providers/search', (req, res) => {
   }
 
   res.json(results);
+});
+
+apiRouter.post('/providers/location', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+  const profile = db.findProviderByUserId(req.user!.id);
+  if (!profile) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+  const latitude = Number(req.body.latitude);
+  const longitude = Number(req.body.longitude);
+  if (
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+  ) {
+    return res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+  }
+  const capturedAt = new Date().toISOString();
+  db.updateProviderLocation(profile.id, { latitude, longitude, capturedAt });
+  res.json({ capturedAt });
 });
 
 apiRouter.get('/providers/:id', (req, res) => {
@@ -341,7 +447,7 @@ apiRouter.get('/providers/:id', (req, res) => {
   }
 
   const reviews = db.findReviewsByProviderId(provider.id);
-  res.json({ provider, reviews });
+  res.json({ provider: { ...provider, ...getProviderRequestCounts(provider.id) }, reviews });
 });
 
 // Soumission du dossier de vérification (Artisan)
@@ -360,6 +466,8 @@ apiRouter.post('/providers/verification', authMiddleware, roleGuard(['PROVIDER']
       casablancaDistrict: casablancaDistrict || 'Maârif',
       latitude: 33.5821,
       longitude: -7.6366,
+      locationAddress: '',
+      profileCompleted: false,
       verificationStatus: 'PENDING',
       cinNumber,
       cinRectoUrl,
@@ -400,16 +508,50 @@ apiRouter.patch('/providers/profile', authMiddleware, roleGuard(['PROVIDER']), (
   const profile = db.findProviderByUserId(user.id);
   if (!profile) return res.status(404).json({ error: 'Profil artisan introuvable.' });
 
-  const { publicName, bio, trades, casablancaDistrict, isAvailable, indicativeHourlyRate, experienceYears, languages } = req.body;
+  const {
+    publicName,
+    bio,
+    trades,
+    casablancaDistrict,
+    isAvailable,
+    indicativeHourlyRate,
+    experienceYears,
+    languages,
+    latitude,
+    longitude,
+    locationAddress,
+    profileCompleted,
+  } = req.body;
   const district = casablancaDistrict ? GeoService.getDistrictById(casablancaDistrict) : undefined;
+  const hasLatitude = latitude !== undefined;
+  const hasLongitude = longitude !== undefined;
+  if (hasLatitude !== hasLongitude) {
+    return res.status(400).json({ error: 'Les deux coordonnées de position sont requises.' });
+  }
+  const requestedLatitude = Number(latitude);
+  const requestedLongitude = Number(longitude);
+  if (
+    hasLatitude &&
+    (!Number.isFinite(requestedLatitude) || requestedLatitude < -90 || requestedLatitude > 90 ||
+      !Number.isFinite(requestedLongitude) || requestedLongitude < -180 || requestedLongitude > 180)
+  ) {
+    return res.status(400).json({ error: 'Coordonnées de position invalides.' });
+  }
+  if (profileCompleted === true && !hasLatitude && profile.profileCompleted !== true) {
+    return res.status(400).json({ error: 'Choisissez votre position avant de terminer le profil.' });
+  }
 
   const updated = db.updateProviderProfile(profile.id, {
     publicName: publicName ?? profile.publicName,
     bio: bio ?? profile.bio,
     trades: Array.isArray(trades) && trades.length > 0 ? trades : profile.trades,
     casablancaDistrict: district ? district.nameFr : (casablancaDistrict ?? profile.casablancaDistrict),
-    latitude: district ? district.latitude : profile.latitude,
-    longitude: district ? district.longitude : profile.longitude,
+    latitude: hasLatitude ? requestedLatitude : district ? district.latitude : profile.latitude,
+    longitude: hasLongitude ? requestedLongitude : district ? district.longitude : profile.longitude,
+    locationAddress: locationAddress ?? profile.locationAddress,
+    profileCompleted: typeof profileCompleted === 'boolean'
+      ? profileCompleted
+      : profile.profileCompleted ?? true,
     isAvailable: typeof isAvailable === 'boolean' ? isAvailable : profile.isAvailable,
     indicativeHourlyRate: indicativeHourlyRate !== undefined ? Number(indicativeHourlyRate) : profile.indicativeHourlyRate,
     experienceYears: experienceYears !== undefined ? Number(experienceYears) : profile.experienceYears,
@@ -434,6 +576,8 @@ apiRouter.post('/providers/portfolio', authMiddleware, roleGuard(['PROVIDER']), 
       casablancaDistrict: 'Maârif',
       latitude: 33.5821,
       longitude: -7.6366,
+      locationAddress: '',
+      profileCompleted: false,
       verificationStatus: 'PENDING',
       averageRating: 0,
       reviewsCount: 0,
@@ -476,10 +620,11 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
     serviceCategory,
     title,
     description,
+    materialsNeeded,
     photos,
     displacementMode,
     casablancaDistrict,
-    exactAddress,
+    incidentAddress,
     scheduledAt,
     latitude,
     longitude
@@ -487,6 +632,17 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
 
   if (!providerId || !title || !description || !displacementMode || !casablancaDistrict) {
     return res.status(400).json({ error: 'Champs obligatoires manquants.' });
+  }
+
+  const resolvedStatuses = new Set(['CLOSED_BY_CLIENT', 'CANCELLED', 'DISPUTE']);
+  const activeRequest = db.findRequestsByClientId(user.id).find(
+    (item) => item.providerId === providerId && !resolvedStatuses.has(item.status),
+  );
+  if (activeRequest) {
+    return res.status(409).json({
+      error: 'Vous avez déjà une demande active avec cet artisan. Fermez-la ou signalez-la avant d’en créer une autre.',
+      existingRequestId: activeRequest.id,
+    });
   }
 
   const district = GeoService.getDistrictById(casablancaDistrict);
@@ -516,10 +672,12 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
     serviceCategory: serviceCategory || 'Divers',
     title,
     description,
+    materialsNeeded: String(materialsNeeded || '').trim(),
     photos: normalizedPhotos,
     displacementMode: displacementMode as DisplacementMode,
-    casablancaDistrict,
-    exactAddress, // Sauvegardé mais masqué tant que non accepté
+    casablancaDistrict: district?.nameFr || String(casablancaDistrict),
+    incidentAddress: String(incidentAddress || '').trim() ||
+      `Point choisi sur la carte (${lat.toFixed(5)}, ${lon.toFixed(5)})`,
     latitude: lat,
     longitude: lon,
     status: 'DRAFT_SENT',
@@ -563,7 +721,7 @@ apiRouter.get('/requests', authMiddleware, (req: AuthenticatedRequest, res: Resp
     const latestQuote = db.findLatestQuote(r.id);
     const provider = db.findProviderById(r.providerId);
     const client = db.findUserById(r.clientId);
-    const tripEstimate = provider ? buildTripEstimate(r, provider) : null;
+    const tripEstimate = provider ? buildTripEstimate(safeReq, provider) : null;
     return {
       ...safeReq,
       latestQuote: latestQuote || null,
@@ -576,7 +734,7 @@ apiRouter.get('/requests', authMiddleware, (req: AuthenticatedRequest, res: Resp
   res.json(sanitized);
 });
 
-apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+apiRouter.get('/requests/:id', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.user!;
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
@@ -587,9 +745,12 @@ apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: 
   const quotes = db.findQuotesByRequestId(request.id);
   const latestQuote = db.findLatestQuote(request.id);
   const messages = db.findMessagesByRequestId(request.id);
-  const tripEstimate = provider ? buildTripEstimate(request, provider) : null;
-
   const sanitizedReq = sanitizeRequestAddress(request, user);
+  const safeRequest = { ...request, latitude: sanitizedReq.latitude, longitude: sanitizedReq.longitude };
+  const roadRoute = provider ? await getRequestRoadRoute(safeRequest, provider) : null;
+  const tripEstimate = provider
+    ? buildTripEstimate(safeRequest, provider, roadRoute)
+    : null;
 
   res.json({
     request: { ...sanitizedReq, tripEstimate },
@@ -605,7 +766,7 @@ apiRouter.get('/requests/:id', authMiddleware, (req: AuthenticatedRequest, res: 
 // -----------------------------------------------------------------------------
 // 5. DEVIS, NÉGOCIATION & ACCEPTATION FIGEANT LES CONDITIONS
 // -----------------------------------------------------------------------------
-apiRouter.get('/requests/:id/quotes/recommendation', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+apiRouter.get('/requests/:id/quotes/recommendation', authMiddleware, roleGuard(['PROVIDER']), async (req: AuthenticatedRequest, res: Response) => {
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
   if (!canAccessRequest(req.user!, request)) {
@@ -615,17 +776,25 @@ apiRouter.get('/requests/:id/quotes/recommendation', authMiddleware, roleGuard([
   const provider = db.findProviderById(request.providerId);
   if (!provider) return res.status(404).json({ error: 'Profil artisan introuvable.' });
 
+  const safeRequest = sanitizeRequestAddress(request, req.user!);
+  const roadRoute = await getRequestRoadRoute(safeRequest, provider);
   const recommendation = QuoteRecommendationService.recommend(
-    request,
+    safeRequest,
     provider,
     db.getAllRequests(),
     db.getAllProviders(),
     db.getAllQuotes(),
+    roadRoute
+      ? {
+          drivingDistanceKm: roadRoute.distanceKm,
+          durationMinutes: roadRoute.durationMinutes,
+        }
+      : null,
   );
   res.json(recommendation);
 });
 
-apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), (req: AuthenticatedRequest, res: Response) => {
+apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), async (req: AuthenticatedRequest, res: Response) => {
   const request = db.findRequestById(req.params.id);
   if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
   if (!canAccessRequest(req.user!, request)) return res.status(403).json({ error: 'Cette demande ne vous est pas destinée.' });
@@ -633,12 +802,20 @@ apiRouter.post('/requests/:id/quotes', authMiddleware, roleGuard(['PROVIDER']), 
   const provider = db.findProviderById(request.providerId);
   if (!provider) return res.status(404).json({ error: 'Profil artisan introuvable.' });
 
+  const safeRequest = sanitizeRequestAddress(request, req.user!);
+  const roadRoute = await getRequestRoadRoute(safeRequest, provider);
   const recommendation = QuoteRecommendationService.recommend(
-    request,
+    safeRequest,
     provider,
     db.getAllRequests(),
     db.getAllProviders(),
     db.getAllQuotes(),
+    roadRoute
+      ? {
+          drivingDistanceKm: roadRoute.distanceKm,
+          durationMinutes: roadRoute.durationMinutes,
+        }
+      : null,
   );
   const {
     laborPrice,
@@ -1216,26 +1393,82 @@ apiRouter.get('/admin/audit-logs', authMiddleware, roleGuard(['ADMIN']), (req, r
 // -----------------------------------------------------------------------------
 // HELPER: RÈGLE STRICTE DE MASQUAGE DE L'ADRESSE (Vie Privée)
 // -----------------------------------------------------------------------------
-function buildTripEstimate(request: ServiceRequest, provider: any) {
+function buildTripEstimate(
+  request: ServiceRequest,
+  provider: any,
+  roadRoute: Awaited<ReturnType<typeof OsmRoutingService.getDrivingRoute>> = null,
+) {
+  const routeProvider = { ...provider, ...getProviderRoutingPosition(provider) };
   const crowDistanceKm = GeoService.calculateDistanceKm(
     request.latitude,
     request.longitude,
-    provider.latitude,
-    provider.longitude,
+    routeProvider.latitude,
+    routeProvider.longitude,
   );
   const recommendation = QuoteRecommendationService.recommend(
     request,
-    provider,
+    routeProvider,
     db.getAllRequests(),
     db.getAllProviders(),
     db.getAllQuotes(),
+    roadRoute
+      ? {
+          drivingDistanceKm: roadRoute.distanceKm,
+          durationMinutes: roadRoute.durationMinutes,
+        }
+      : null,
   );
   return {
     crowDistanceKm,
-    drivingDistanceKm: request.displacementMode === 'NO_TRAVEL' ? 0 : recommendation.drivingDistanceKm,
-    durationMinutes: recommendation.estimatedTravelMinutes,
+    drivingDistanceKm: request.displacementMode === 'NO_TRAVEL'
+      ? 0
+      : roadRoute?.distanceKm ?? recommendation.drivingDistanceKm,
+    durationMinutes: request.displacementMode === 'NO_TRAVEL'
+      ? 0
+      : roadRoute?.durationMinutes ?? recommendation.estimatedTravelMinutes,
     suggestedTravelCostMad: recommendation.travelPrice,
     recommendedWorkDuration: recommendation.estimatedDuration,
+    routePoints: roadRoute?.points,
+    routeSource: roadRoute ? 'OPENSTREETMAP' as const : 'ESTIMATE' as const,
+  };
+}
+
+function getRequestRoadRoute(request: ServiceRequest, provider: any) {
+  if (request.displacementMode === 'NO_TRAVEL') return Promise.resolve(null);
+  const providerPosition = getProviderRoutingPosition(provider);
+  const origin = request.displacementMode === 'MODE_B_PROVIDER_MOVES'
+    ? providerPosition
+    : { latitude: request.latitude, longitude: request.longitude };
+  const destination = request.displacementMode === 'MODE_B_PROVIDER_MOVES'
+    ? { latitude: request.latitude, longitude: request.longitude }
+    : providerPosition;
+  return OsmRoutingService.getDrivingRoute(
+    origin.latitude,
+    origin.longitude,
+    destination.latitude,
+    destination.longitude,
+  );
+}
+
+function getProviderRoutingPosition(provider: ProviderProfile): {
+  latitude: number;
+  longitude: number;
+} {
+  const lastLocation = db.findProviderLocation(provider.id);
+  const capturedAt = lastLocation ? new Date(lastLocation.capturedAt).getTime() : NaN;
+  const locationAge = Date.now() - capturedAt;
+  if (lastLocation && Number.isFinite(capturedAt) && locationAge >= 0 && locationAge <= 2 * 60 * 60 * 1000) {
+    return { latitude: lastLocation.latitude, longitude: lastLocation.longitude };
+  }
+  return { latitude: provider.latitude, longitude: provider.longitude };
+}
+
+function getProviderRequestCounts(providerId: string) {
+  const resolvedStatuses = new Set(['CLOSED_BY_CLIENT', 'CANCELLED', 'DISPUTE']);
+  const requests = db.findRequestsByProviderId(providerId);
+  return {
+    openRequestsCount: requests.filter((request) => !resolvedStatuses.has(request.status)).length,
+    closedRequestsCount: requests.filter((request) => resolvedStatuses.has(request.status)).length,
   };
 }
 
@@ -1248,10 +1481,16 @@ function canAccessRequest(user: AuthenticatedRequest['user'], request: ServiceRe
 
 function sanitizeRequestAddress(req: ServiceRequest, viewer: any): ServiceRequest {
   const unlockedStatuses = ['ACCEPTED', 'IN_PROGRESS', 'COMPLETED_BY_PROVIDER', 'CLOSED_BY_CLIENT'];
-  const isUnlocked = unlockedStatuses.includes(req.status);
+  const canSeeExactLocation =
+    unlockedStatuses.includes(req.status) ||
+    viewer?.id === req.clientId ||
+    viewer?.role === 'ADMIN';
+
+  // New requests expose only the client-selected intervention point.
+  if (req.incidentAddress) return req;
 
   // Si le devis n'est pas encore accepté, on masque l'adresse exacte pour préserver la vie privée
-  if (!isUnlocked) {
+  if (!canSeeExactLocation) {
     const blurred = GeoService.blurCoordinates(req.latitude, req.longitude);
     return {
       ...req,

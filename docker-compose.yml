@@ -85,6 +85,9 @@ services:
       S3_BUCKET: "lmaw9af-storage"
       JWT_SECRET: "lmaw9af_jwt_casablanca_ultra_secret_key"
       GOOGLE_CLIENT_ID: "lmaw9af-google-client-id"
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-nhydqfbh}
+      CLOUDINARY_UPLOAD_PRESET: ${CLOUDINARY_UPLOAD_PRESET:-flutter_Lmaw9af}
     depends_on:
       - postgres
       - kafka

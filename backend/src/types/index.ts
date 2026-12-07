@@ -50,6 +50,8 @@ export interface ProviderProfile {
   casablancaDistrict: string; // e.g. "Maârif", "Derb Sultan"
   latitude: number;
   longitude: number;
+  locationAddress?: string;
+  profileCompleted?: boolean;
   verificationStatus: VerificationStatus;
   cinNumber?: string;
   cinRectoUrl?: string;
@@ -101,10 +103,12 @@ export interface ServiceRequest {
   serviceCategory: string;
   title: string;
   description: string;
+  materialsNeeded?: string;
   photos: string[];
   displacementMode: DisplacementMode;
   casablancaDistrict: string;
-  exactAddress?: string; // Visible ONLY after ACCEPTED
+  incidentAddress?: string; // Address/label of the chosen intervention point
+  exactAddress?: string; // Legacy requests only
   latitude: number;
   longitude: number;
   status: RequestStatus;
@@ -124,6 +128,8 @@ export interface TripEstimate {
   durationMinutes: number;
   suggestedTravelCostMad: number;
   recommendedWorkDuration?: string;
+  routePoints?: Array<[latitude: number, longitude: number]>;
+  routeSource?: 'OPENSTREETMAP' | 'ESTIMATE';
 }
 
 export type QuoteStatus = 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'SUPERSEDED';

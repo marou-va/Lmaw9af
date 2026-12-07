@@ -136,6 +136,10 @@ io.on('connection', (socket) => {
 
   socket.on('location_share_start', (payload?: { latitude?: unknown; longitude?: unknown }) => {
     const activeRequest = db.findRequestById(requestId);
+    if (user.role !== 'PROVIDER') {
+      socket.emit('location_error', { message: 'Seul l’artisan partage sa position pendant le déplacement.' });
+      return;
+    }
     if (!activeRequest || !isTrackingAllowed(activeRequest)) {
       socket.emit('location_error', { message: 'Le suivi est disponible uniquement après acceptation du devis.' });
       return;
@@ -166,6 +170,14 @@ io.on('connection', (socket) => {
       const locations = requestLocations.get(requestId) ?? new Map<string, LiveLocation>();
       locations.set(user.id, location);
       requestLocations.set(requestId, locations);
+      const provider = db.findProviderByUserId(user.id);
+      if (provider) {
+        db.updateProviderLocation(provider.id, {
+          latitude,
+          longitude,
+          capturedAt: location.updatedAt,
+        });
+      }
       io.to(room).emit('live_location_update', location);
     }
 
@@ -179,7 +191,7 @@ io.on('connection', (socket) => {
   socket.on('location_update', (payload: { latitude?: unknown; longitude?: unknown }) => {
     const activeRequest = db.findRequestById(requestId);
     const key = shareKey(requestId, user.id);
-    if (!activeRequest || !isTrackingAllowed(activeRequest) || !sharingSockets.get(key)?.has(socket.id)) {
+    if (user.role !== 'PROVIDER' || !activeRequest || !isTrackingAllowed(activeRequest) || !sharingSockets.get(key)?.has(socket.id)) {
       return;
     }
 
@@ -207,6 +219,14 @@ io.on('connection', (socket) => {
     const locations = requestLocations.get(requestId) ?? new Map<string, LiveLocation>();
     locations.set(user.id, location);
     requestLocations.set(requestId, locations);
+    const provider = db.findProviderByUserId(user.id);
+    if (provider) {
+      db.updateProviderLocation(provider.id, {
+        latitude,
+        longitude,
+        capturedAt: location.updatedAt,
+      });
+    }
     io.to(room).emit('live_location_update', location);
   });
 

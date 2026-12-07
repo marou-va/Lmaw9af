@@ -21,6 +21,11 @@ export class DatabaseService {
   private reviews: Map<string, Review> = new Map();
   private auditLogs: AdminAuditLog[] = [];
   private categories: ServiceCategory[] = [];
+  private providerLocations = new Map<string, {
+    latitude: number;
+    longitude: number;
+    capturedAt: string;
+  }>();
 
   private constructor() {
     this.seedCategories();
@@ -85,6 +90,17 @@ export class DatabaseService {
 
   getAllProviders(): ProviderProfile[] {
     return Array.from(this.providers.values());
+  }
+
+  updateProviderLocation(
+    providerId: string,
+    location: { latitude: number; longitude: number; capturedAt: string },
+  ): void {
+    this.providerLocations.set(providerId, location);
+  }
+
+  findProviderLocation(providerId: string) {
+    return this.providerLocations.get(providerId);
   }
 
   getAllRequests(): ServiceRequest[] {

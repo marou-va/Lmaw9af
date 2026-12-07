@@ -67,8 +67,10 @@ class ApiService {
         contentType: MediaType.parse(mimeType),
       ),
     );
-    final streamed = await request.send().timeout(const Duration(seconds: 30));
-    final response = await http.Response.fromStream(streamed);
+    final streamed = await request.send().timeout(const Duration(seconds: 60));
+    final response = await http
+        .Response.fromStream(streamed)
+        .timeout(const Duration(seconds: 30));
     dynamic data;
     try {
       data = jsonDecode(response.body);
@@ -365,7 +367,7 @@ class ApiService {
   static Future<List<ProviderProfileModel>> getKnnNearest({
     required double userLat,
     required double userLon,
-    int k = 3,
+    int k = 5,
     String? trade,
   }) async {
     final params = <String, String>{
@@ -412,6 +414,7 @@ class ApiService {
     required double destLat,
     required double destLon,
     String? displacementMode,
+    String? providerId,
   }) async {
     final res = await http
         .post(
@@ -423,11 +426,51 @@ class ApiService {
             'destLat': destLat,
             'destLon': destLon,
             if (displacementMode != null) 'displacementMode': displacementMode,
+            if (providerId != null) 'providerId': providerId,
           }),
         )
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) throw Exception('Erreur estimation trajet');
     return jsonDecode(res.body);
+  }
+
+  static Future<List<Map<String, dynamic>>> searchIncidentAddress(
+    String query,
+  ) async {
+    final uri = Uri.parse('$apiBaseUrl/geo/search-address')
+        .replace(queryParameters: {'q': query});
+    final response = await http
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200) {
+      throw Exception(
+        data is Map
+            ? data['error'] ?? 'Recherche d’adresse indisponible.'
+            : 'Recherche d’adresse indisponible.',
+      );
+    }
+    return (data as List<dynamic>)
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
+  static Future<void> updateProviderLocation({
+    required double latitude,
+    required double longitude,
+  }) async {
+    final response = await http
+        .post(
+          Uri.parse('$apiBaseUrl/providers/location'),
+          headers: _headers,
+          body: jsonEncode({'latitude': latitude, 'longitude': longitude}),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode != 200) {
+      final data = jsonDecode(response.body);
+      throw Exception(data is Map ? data['error'] ?? 'Position artisan non enregistrée.' : 'Position artisan non enregistrée.');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -438,6 +481,10 @@ class ApiService {
     String? bio,
     List<String>? trades,
     String? casablancaDistrict,
+    double? latitude,
+    double? longitude,
+    String? locationAddress,
+    bool? profileCompleted,
     bool? isAvailable,
     double? indicativeHourlyRate,
     int? experienceYears,
@@ -453,6 +500,10 @@ class ApiService {
             if (trades != null) 'trades': trades,
             if (casablancaDistrict != null)
               'casablancaDistrict': casablancaDistrict,
+            if (latitude != null) 'latitude': latitude,
+            if (longitude != null) 'longitude': longitude,
+            if (locationAddress != null) 'locationAddress': locationAddress,
+            if (profileCompleted != null) 'profileCompleted': profileCompleted,
             if (isAvailable != null) 'isAvailable': isAvailable,
             if (indicativeHourlyRate != null)
               'indicativeHourlyRate': indicativeHourlyRate,
@@ -484,7 +535,7 @@ class ApiService {
             'serviceCategory': serviceCategory,
           }),
         )
-        .timeout(const Duration(seconds: 8));
+        .timeout(const Duration(seconds: 30));
     if (res.statusCode != 201 && res.statusCode != 200) {
       String message = 'Erreur ajout portfolio (HTTP ${res.statusCode})';
       try {
@@ -541,7 +592,8 @@ class ApiService {
     required String serviceCategory,
     required String displacementMode,
     required String casablancaDistrict,
-    required String exactAddress,
+    required String incidentAddress,
+    String materialsNeeded = '',
     List<String> photos = const [],
     double? latitude,
     double? longitude,
@@ -554,10 +606,11 @@ class ApiService {
             'providerId': providerId,
             'title': title,
             'description': description,
+            'materialsNeeded': materialsNeeded,
             'serviceCategory': serviceCategory,
             'displacementMode': displacementMode,
             'casablancaDistrict': casablancaDistrict,
-            'exactAddress': exactAddress,
+            'incidentAddress': incidentAddress,
             if (photos.isNotEmpty) 'photos': photos,
             'latitude': ?latitude,
             'longitude': ?longitude,

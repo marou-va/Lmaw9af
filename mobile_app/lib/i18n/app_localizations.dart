@@ -66,10 +66,10 @@ class AppI18n {
   static String get gpsActiveLabel =>
       isArabic ? 'موقعي الحالي (GPS)' : 'Ma position actuelle (GPS)';
   static String get gpsOffLabel =>
-      isArabic ? 'البحث بالحي يدوياً' : 'Recherche manuelle par quartier';
+      isArabic ? 'البحث اليدوي عن عنوان' : 'Recherche manuelle par adresse';
   static String get knnTitle => isArabic
-      ? 'أقرب 3 معلمين لموقعك (KNN)'
-      : 'Top 3 artisans les plus proches (KNN)';
+      ? 'أقرب 5 معلمين لموقعك (KNN)'
+      : 'Top 5 artisans les plus proches (KNN)';
   static String get artisansCountSuffix => isArabic
       ? 'معلمين موثوقين بالدار البيضاء'
       : 'artisans vérifiés à Casablanca';

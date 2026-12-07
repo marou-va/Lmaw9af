@@ -3,6 +3,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../i18n/app_localizations.dart';
 import '../models/models.dart';
+import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 
 class CasablancaMapView extends StatefulWidget {
@@ -12,13 +13,20 @@ class CasablancaMapView extends StatefulWidget {
   final bool isGpsActive;
   final double userLat;
   final double userLon;
+  final double? currentPositionLat;
+  final double? currentPositionLon;
   final bool isTrackingMode;
   final List<LiveLocationModel> liveLocations;
   final bool isPickerMode;
+  final String pickerMarkerLabel;
   final void Function(double lat, double lon)? onLocationPicked;
+  final List<List<double>> routePoints;
   final double? destinationLat;
   final double? destinationLon;
   final String? destinationLabel;
+  final bool enableAddressSearch;
+  final void Function(double latitude, double longitude, String address)?
+      onAddressSelected;
   final double height;
 
   const CasablancaMapView({
@@ -29,13 +37,19 @@ class CasablancaMapView extends StatefulWidget {
     this.isGpsActive = true,
     this.userLat = 33.5880,
     this.userLon = -7.6380,
+    this.currentPositionLat,
+    this.currentPositionLon,
     this.isTrackingMode = false,
     this.liveLocations = const [],
     this.isPickerMode = false,
+    this.pickerMarkerLabel = 'Lieu d’intervention',
     this.onLocationPicked,
+    this.routePoints = const [],
     this.destinationLat,
     this.destinationLon,
     this.destinationLabel,
+    this.enableAddressSearch = false,
+    this.onAddressSelected,
     this.height = 280,
   });
 
@@ -45,8 +59,79 @@ class CasablancaMapView extends StatefulWidget {
 
 class _CasablancaMapViewState extends State<CasablancaMapView> {
   final MapController _mapController = MapController();
+  final TextEditingController _addressSearchController =
+      TextEditingController();
   bool _mapReady = false;
   bool _hasAutoFitted = false;
+  bool _isSearchingAddress = false;
+  List<Map<String, dynamic>> _addressSuggestions = [];
+  String? _addressSearchError;
+  LatLng? _searchedPoint;
+  String? _searchedLabel;
+
+  Future<void> _searchAddress() async {
+    final query = _addressSearchController.text.trim();
+    if (query.length < 3) {
+      setState(() => _addressSearchError = AppI18n.isArabic
+          ? 'اكتب 3 أحرف على الأقل.'
+          : 'Saisissez au moins 3 caractères.');
+      return;
+    }
+
+    setState(() {
+      _isSearchingAddress = true;
+      _addressSearchError = null;
+      _addressSuggestions = [];
+    });
+    try {
+      final results = await ApiService.searchIncidentAddress(query);
+      if (!mounted) return;
+      setState(() {
+        _addressSuggestions = results;
+        _addressSearchError = results.isEmpty
+            ? (AppI18n.isArabic
+                  ? 'لم يتم العثور على عنوان.'
+                  : 'Aucune adresse trouvée.')
+            : null;
+        _isSearchingAddress = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _addressSearchError = error.toString().replaceFirst('Exception: ', '');
+        _isSearchingAddress = false;
+      });
+    }
+  }
+
+  void _selectAddress(Map<String, dynamic> result) {
+    final latitude = double.tryParse(result['latitude']?.toString() ?? '');
+    final longitude = double.tryParse(result['longitude']?.toString() ?? '');
+    final address = result['displayName']?.toString() ?? '';
+    if (latitude == null || longitude == null || address.isEmpty) return;
+
+    final point = LatLng(latitude, longitude);
+    setState(() {
+      _searchedPoint = point;
+      _searchedLabel = address;
+      _addressSearchController.text = address;
+      _addressSuggestions = [];
+      _addressSearchError = null;
+    });
+    if (_mapReady) _mapController.move(point, 17);
+    widget.onAddressSelected?.call(latitude, longitude, address);
+  }
+
+  void _pickMapLocation(double latitude, double longitude) {
+    setState(() {
+      _searchedPoint = null;
+      _searchedLabel = null;
+      _addressSuggestions = [];
+      _addressSearchError = null;
+      _addressSearchController.clear();
+    });
+    widget.onLocationPicked?.call(latitude, longitude);
+  }
 
   LatLng get _primaryPoint {
     if (widget.isTrackingMode && widget.liveLocations.isNotEmpty) {
@@ -62,6 +147,10 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
     final pts = <LatLng>[];
     if (!widget.isTrackingMode) {
       pts.add(LatLng(widget.userLat, widget.userLon));
+      if (widget.currentPositionLat != null &&
+          widget.currentPositionLon != null) {
+        pts.add(LatLng(widget.currentPositionLat!, widget.currentPositionLon!));
+      }
     }
     if (widget.destinationLat != null && widget.destinationLon != null) {
       pts.add(LatLng(widget.destinationLat!, widget.destinationLon!));
@@ -71,6 +160,9 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
     }
     for (final l in widget.liveLocations) {
       pts.add(LatLng(l.latitude, l.longitude));
+    }
+    for (final point in widget.routePoints) {
+      pts.add(LatLng(point[0], point[1]));
     }
     return pts;
   }
@@ -102,6 +194,13 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
   @override
   void didUpdateWidget(covariant CasablancaMapView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isGpsActive && widget.isGpsActive) {
+      _searchedPoint = null;
+      _searchedLabel = null;
+      _addressSuggestions = [];
+      _addressSearchError = null;
+      _addressSearchController.clear();
+    }
     if (!_mapReady) return;
 
     if (widget.isPickerMode &&
@@ -129,6 +228,7 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
   @override
   void dispose() {
     _mapController.dispose();
+    _addressSearchController.dispose();
     super.dispose();
   }
 
@@ -139,10 +239,14 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
         widget.destinationLon != null) {
       polylines.add(
         Polyline(
-          points: [
-            LatLng(widget.userLat, widget.userLon),
-            LatLng(widget.destinationLat!, widget.destinationLon!),
-          ],
+          points: widget.routePoints.length >= 2
+              ? widget.routePoints
+                    .map((point) => LatLng(point[0], point[1]))
+                    .toList()
+              : [
+                  LatLng(widget.userLat, widget.userLon),
+                  LatLng(widget.destinationLat!, widget.destinationLon!),
+                ],
           color: AppColors.emerald,
           strokeWidth: 3.5,
           pattern: StrokePattern.dashed(segments: const [8, 6]),
@@ -155,11 +259,11 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
       final providerLive = widget.liveLocations
           .where((l) => l.role == 'PROVIDER')
           .firstOrNull;
-      final clientLive = widget.liveLocations
-          .where((l) => l.role == 'CLIENT')
-          .firstOrNull;
-
-      if (providerLive != null) {
+      if (widget.routePoints.length >= 2) {
+        routePoints.addAll(
+          widget.routePoints.map((point) => LatLng(point[0], point[1])),
+        );
+      } else if (providerLive != null) {
         routePoints.add(LatLng(providerLive.latitude, providerLive.longitude));
       } else if (widget.providers.isNotEmpty) {
         routePoints.add(
@@ -170,11 +274,12 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
         );
       }
 
-      if (clientLive != null) {
-        routePoints.add(LatLng(clientLive.latitude, clientLive.longitude));
-      } else if (widget.destinationLat != null &&
-          widget.destinationLon != null) {
-        routePoints.add(LatLng(widget.destinationLat!, widget.destinationLon!));
+      if (widget.routePoints.length < 2) {
+        if (widget.destinationLat != null && widget.destinationLon != null) {
+          routePoints.add(
+            LatLng(widget.destinationLat!, widget.destinationLon!),
+          );
+        }
       }
 
       if (routePoints.length >= 2) {
@@ -193,34 +298,130 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
   List<Marker> _buildMarkers() {
     final markers = <Marker>[];
 
-    // Marqueur position client / point choisi (mode explorer & picker)
+    // En mode sélection, afficher le lieu d'intervention et le GPS du client.
     if (!widget.isTrackingMode) {
-      markers.add(
-        Marker(
-          point: LatLng(widget.userLat, widget.userLon),
-          width: 44,
-          height: 44,
-          child: Tooltip(
-            message: widget.isPickerMode
-                ? 'Position de la demande'
-                : 'Votre position',
-            child: Container(
-              decoration: BoxDecoration(
-                color: Colors.blueAccent.withValues(alpha: 0.22),
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.blueAccent, width: 2.5),
+      if (widget.isPickerMode && _searchedPoint == null) {
+        markers.add(
+          Marker(
+            point: LatLng(widget.userLat, widget.userLon),
+            width: 176,
+            height: 72,
+            alignment: Alignment.topCenter,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  constraints: const BoxConstraints(maxWidth: 144),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.slate900.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    widget.pickerMarkerLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const Icon(
+                  Icons.location_on,
+                  color: Colors.deepOrange,
+                  size: 32,
+                ),
+              ],
+            ),
+          ),
+        );
+        if (widget.currentPositionLat != null &&
+            widget.currentPositionLon != null) {
+          markers.add(
+            Marker(
+              point: LatLng(
+                widget.currentPositionLat!,
+                widget.currentPositionLon!,
               ),
-              child: Center(
-                child: Container(
-                  width: 12,
-                  height: 12,
-                  decoration: const BoxDecoration(
-                    color: Colors.blueAccent,
-                    shape: BoxShape.circle,
+              width: 44,
+              height: 44,
+              child: const Tooltip(
+                message: 'Votre position actuelle',
+                child: Icon(
+                  Icons.my_location,
+                  color: Colors.blueAccent,
+                  size: 27,
+                ),
+              ),
+            ),
+          );
+        }
+      } else if (_searchedPoint == null) {
+        markers.add(
+          Marker(
+            point: LatLng(widget.userLat, widget.userLon),
+            width: 44,
+            height: 44,
+            child: Tooltip(
+              message: 'Votre position',
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.blueAccent.withValues(alpha: 0.22),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.blueAccent, width: 2.5),
+                ),
+                child: Center(
+                  child: Container(
+                    width: 12,
+                    height: 12,
+                    decoration: const BoxDecoration(
+                      color: Colors.blueAccent,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
               ),
             ),
+          ),
+        );
+      }
+    }
+
+    if (_searchedPoint != null && !widget.isTrackingMode) {
+      markers.add(
+        Marker(
+          point: _searchedPoint!,
+          width: 160,
+          height: 62,
+          alignment: Alignment.topCenter,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                constraints: const BoxConstraints(maxWidth: 150),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.slate900.withValues(alpha: 0.88),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  _searchedLabel ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const Icon(Icons.location_on, color: Colors.deepOrange, size: 32),
+            ],
           ),
         ),
       );
@@ -256,11 +457,7 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
                   ),
                 ),
               ),
-              const Icon(
-                Icons.location_on,
-                color: Colors.deepOrange,
-                size: 32,
-              ),
+              const Icon(Icons.location_on, color: Colors.deepOrange, size: 32),
             ],
           ),
         ),
@@ -316,9 +513,7 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
                 ),
                 Icon(
                   Icons.location_on,
-                  color: isSelected
-                      ? AppColors.emerald
-                      : AppColors.emeraldText,
+                  color: isSelected ? AppColors.emerald : AppColors.emeraldText,
                   size: isSelected ? 34 : 26,
                 ),
               ],
@@ -433,14 +628,20 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
                 ),
                 onMapReady: () {
                   _mapReady = true;
-                  if (widget.isTrackingMode && _allPoints().length > 1) {
-                    _hasAutoFitted = true;
+                  if (widget.isPickerMode || widget.isTrackingMode) {
+                    // En suivi, le premier point GPS peut arriver après l'ouverture.
+                    // Ne pas considérer le cadrage initial comme définitif avant lui.
+                    _hasAutoFitted =
+                        widget.isTrackingMode &&
+                        widget.liveLocations.isNotEmpty;
                     _fitBoundsOrCenter();
                   }
                 },
                 onTap: widget.isPickerMode && widget.onLocationPicked != null
-                    ? (_, point) =>
-                          widget.onLocationPicked!(point.latitude, point.longitude)
+                    ? (_, point) => _pickMapLocation(
+                        point.latitude,
+                        point.longitude,
+                      )
                     : null,
               ),
               children: [
@@ -455,6 +656,117 @@ class _CasablancaMapViewState extends State<CasablancaMapView> {
             ),
 
             // Badge En-tête OSM
+            if (widget.enableAddressSearch && !widget.isTrackingMode)
+              Positioned(
+                top: 50,
+                left: 10,
+                right: 56,
+                child: Material(
+                  color: Colors.white,
+                  elevation: 4,
+                  borderRadius: BorderRadius.circular(12),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextField(
+                        controller: _addressSearchController,
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (_) => _searchAddress(),
+                        onChanged: (_) {
+                          if (_addressSearchError != null ||
+                              _addressSuggestions.isNotEmpty) {
+                            setState(() {
+                              _addressSearchError = null;
+                              _addressSuggestions = [];
+                            });
+                          }
+                        },
+                        decoration: InputDecoration(
+                          hintText: AppI18n.isArabic
+                              ? 'ابحث عن عنوان في الدار البيضاء'
+                              : 'Rechercher une adresse à Casablanca',
+                          prefixIcon: const Icon(
+                            Icons.search,
+                            color: AppColors.emerald,
+                          ),
+                          suffixIcon: IconButton(
+                            tooltip: AppI18n.isArabic ? 'بحث' : 'Rechercher',
+                            onPressed:
+                                _isSearchingAddress ? null : _searchAddress,
+                            icon: _isSearchingAddress
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.arrow_forward),
+                          ),
+                          isDense: true,
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                        ),
+                      ),
+                      if (_addressSearchError != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(
+                              _addressSearchError!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.redAccent,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_addressSuggestions.isNotEmpty)
+                        SizedBox(
+                          height: (_addressSuggestions.length * 44.0)
+                              .clamp(44.0, 132.0)
+                              .toDouble(),
+                          child: ListView.separated(
+                            padding: EdgeInsets.zero,
+                            itemCount: _addressSuggestions.length,
+                            separatorBuilder: (_, _) => const Divider(
+                              height: 1,
+                              indent: 12,
+                              endIndent: 12,
+                            ),
+                            itemBuilder: (context, index) {
+                              final result = _addressSuggestions[index];
+                              return ListTile(
+                                dense: true,
+                                visualDensity: VisualDensity.compact,
+                                leading: const Icon(
+                                  Icons.place_outlined,
+                                  color: AppColors.emerald,
+                                  size: 18,
+                                ),
+                                title: Text(
+                                  result['displayName']?.toString() ?? '',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                onTap: () => _selectAddress(result),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+
             Positioned(
               top: 10,
               left: 10,

@@ -3,11 +3,20 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/location_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/casablanca_map_view.dart';
 import 'auth_screen.dart';
 
 class ProviderProfileScreen extends StatefulWidget {
-  const ProviderProfileScreen({super.key});
+  final bool isInitialCompletion;
+  final VoidCallback? onProfileCompleted;
+
+  const ProviderProfileScreen({
+    super.key,
+    this.isInitialCompletion = false,
+    this.onProfileCompleted,
+  });
 
   @override
   State<ProviderProfileScreen> createState() => _ProviderProfileScreenState();
@@ -18,7 +27,6 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   final _name = TextEditingController();
   final _bio = TextEditingController();
   final _trade = TextEditingController();
-  final _district = TextEditingController();
   final _rate = TextEditingController();
   final _experience = TextEditingController();
   final _cin = TextEditingController();
@@ -26,6 +34,14 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   String? _backUrl;
   bool _busy = false;
   bool _available = true;
+  bool _isLocating = false;
+  bool _isGpsLocation = false;
+  bool _hasLocation = false;
+  double _latitude = 33.5821;
+  double _longitude = -7.6366;
+  String _district = 'Maârif';
+  String _locationAddress = '';
+  List<CasablancaDistrictModel> _districts = [];
 
   ProviderProfileModel? get _profile => ApiService.currentProviderProfile;
 
@@ -34,6 +50,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     super.initState();
     _syncFields();
     _available = _profile?.isAvailable ?? true;
+    _loadDistricts();
   }
 
   void _syncFields() {
@@ -41,7 +58,11 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     _name.text = profile?.publicName ?? ApiService.currentUser?.fullName ?? '';
     _bio.text = profile?.bio ?? '';
     _trade.text = profile?.trades.join(', ') ?? '';
-    _district.text = profile?.casablancaDistrict ?? '';
+    _district = profile?.casablancaDistrict ?? 'Maârif';
+    _latitude = profile?.latitude ?? 33.5821;
+    _longitude = profile?.longitude ?? -7.6366;
+    _locationAddress = profile?.locationAddress ?? '';
+    _hasLocation = profile?.profileCompleted ?? false;
     _rate.text = profile?.indicativeHourlyRate.toStringAsFixed(0) ?? '';
     _experience.text = profile?.experienceYears.toString() ?? '';
     _cin.text = profile?.cinNumber ?? '';
@@ -54,28 +75,121 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     _name.dispose();
     _bio.dispose();
     _trade.dispose();
-    _district.dispose();
     _rate.dispose();
     _experience.dispose();
     _cin.dispose();
     super.dispose();
   }
 
-  Future<String> _uploadImage(XFile image, {String purpose = 'portfolio'}) async {
-    final bytes = await image.readAsBytes();
-    final rawName = image.name.isNotEmpty ? image.name : 'photo.jpg';
-    final filename = rawName.contains('.') ? rawName : '$rawName.jpg';
+  Future<void> _loadDistricts() async {
+    try {
+      final districts = await ApiService.getDistricts();
+      if (mounted) {
+        setState(() {
+          _districts = districts;
+          if (_hasLocation) {
+            _district = _nearestDistrict(_latitude, _longitude);
+          }
+        });
+      }
+    } catch (_) {
+      // Profile location can still be saved by its coordinates.
+    }
+  }
+
+  String _nearestDistrict(double latitude, double longitude) {
+    if (_districts.isEmpty) return _district;
+    var nearest = _districts.first;
+    var nearestDistance = double.infinity;
+    for (final district in _districts) {
+      final distance =
+          (district.latitude - latitude) * (district.latitude - latitude) +
+          (district.longitude - longitude) * (district.longitude - longitude);
+      if (distance < nearestDistance) {
+        nearest = district;
+        nearestDistance = distance;
+      }
+    }
+    return nearest.nameFr;
+  }
+
+  void _selectProfileLocation(
+    double latitude,
+    double longitude,
+    String address, {
+    bool isGps = false,
+  }) {
+    setState(() {
+      _latitude = latitude;
+      _longitude = longitude;
+      _district = _nearestDistrict(latitude, longitude);
+      _locationAddress = address;
+      _hasLocation = true;
+      _isGpsLocation = isGps;
+    });
+  }
+
+  Future<void> _captureCurrentPosition() async {
+    setState(() => _isLocating = true);
+    try {
+      final location = await LocationService.getCurrentPosition(
+        throwOnError: true,
+      );
+      if (location == null) throw Exception('Position GPS indisponible.');
+      _selectProfileLocation(
+        location.latitude,
+        location.longitude,
+        'Position GPS actuelle',
+        isGps: true,
+      );
+    } catch (error) {
+      _toast(error.toString().replaceFirst('Bad state: ', ''));
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
+  }
+
+  Future<String> _uploadImage(
+    XFile image, {
+    Uint8List? bytes,
+    String purpose = 'portfolio',
+  }) async {
+    final imageBytes = bytes ?? await image.readAsBytes();
+    if (imageBytes.isEmpty) throw Exception('Le fichier photo est vide.');
+
+    final rawName = image.name.replaceAll('\\', '/').split('/').last;
+    final filename = rawName.isNotEmpty
+        ? (rawName.contains('.') ? rawName : '$rawName.jpg')
+        : 'photo.jpg';
     final ext = filename.split('.').last.toLowerCase();
-    final mime =
-        (image.mimeType != null && image.mimeType!.startsWith('image/'))
-        ? image.mimeType!
-        : (ext == 'png'
-              ? 'image/png'
-              : (ext == 'webp'
-                    ? 'image/webp'
-                    : (ext == 'gif' ? 'image/gif' : 'image/jpeg')));
+    const mimeByExtension = {
+      'jpg': 'image/jpeg',
+      'jpeg': 'image/jpeg',
+      'jpe': 'image/jpeg',
+      'png': 'image/png',
+      'webp': 'image/webp',
+      'gif': 'image/gif',
+      'heic': 'image/heic',
+      'heif': 'image/heif',
+      'avif': 'image/avif',
+    };
+    const supportedMimeTypes = {
+      'image/jpeg',
+      'image/jpg',
+      'image/pjpeg',
+      'image/png',
+      'image/webp',
+      'image/gif',
+      'image/heic',
+      'image/heif',
+      'image/avif',
+    };
+    final declaredMime = image.mimeType?.split(';').first.trim().toLowerCase();
+    final mime = declaredMime != null && supportedMimeTypes.contains(declaredMime)
+        ? declaredMime
+        : (mimeByExtension[ext] ?? 'image/jpeg');
     return ApiService.uploadMedia(
-      bytes: bytes,
+      bytes: imageBytes,
       filename: filename,
       mimeType: mime,
       purpose: purpose,
@@ -137,19 +251,33 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   }
 
   Future<void> _saveProfile() async {
+    if (widget.isInitialCompletion && !_hasLocation) {
+      _toast('Choisissez votre position sur la carte ou utilisez votre position GPS.');
+      return;
+    }
     setState(() => _busy = true);
     try {
       final updated = await ApiService.updateProviderProfile(
         publicName: _name.text.trim(),
         bio: _bio.text.trim(),
         trades: _trade.text.split(',').map((value) => value.trim()).where((value) => value.isNotEmpty).toList(),
-        casablancaDistrict: _district.text.trim(),
+        casablancaDistrict: _district,
+        latitude: _latitude,
+        longitude: _longitude,
+        locationAddress: _locationAddress,
+        profileCompleted: _hasLocation || (_profile?.profileCompleted ?? false),
         indicativeHourlyRate: double.tryParse(_rate.text.trim()),
         experienceYears: int.tryParse(_experience.text.trim()),
         isAvailable: _available,
       );
       if (!mounted) return;
-      setState(() => ApiService.currentProviderProfile = updated);
+      setState(() {
+        ApiService.currentProviderProfile = updated;
+        _hasLocation = updated.profileCompleted;
+      });
+      if (widget.isInitialCompletion && updated.profileCompleted) {
+        widget.onProfileCompleted?.call();
+      }
       _toast('Profil enregistré.');
     } catch (e) {
       _toast(e.toString());
@@ -167,7 +295,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     try {
       final updated = await ApiService.submitVerification(
         cinNumber: _cin.text.trim(),
-        casablancaDistrict: _district.text.trim(),
+        casablancaDistrict: _district,
         trades: _trade.text.split(',').map((value) => value.trim()).where((value) => value.isNotEmpty).toList(),
         bio: _bio.text.trim(),
         hourlyRate: double.tryParse(_rate.text.trim()) ?? 0,
@@ -217,10 +345,17 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
                   onPressed: () async {
                     final picked = await _chooseImage();
                     if (picked != null) {
-                      final bytes = await picked.readAsBytes();
-                      image = picked;
-                      previewBytes = bytes;
-                      refresh(() {});
+                      try {
+                        final bytes = await picked.readAsBytes();
+                        if (bytes.isEmpty) {
+                          throw Exception('Le fichier photo est vide.');
+                        }
+                        image = picked;
+                        previewBytes = bytes;
+                        refresh(() {});
+                      } catch (e) {
+                        _toast('Impossible de lire cette photo : $e');
+                      }
                     }
                   },
                   icon: const Icon(Icons.add_a_photo_outlined),
@@ -246,7 +381,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     }
     setState(() => _busy = true);
     try {
-      final url = await _uploadImage(image!);
+      final url = await _uploadImage(image!, bytes: previewBytes);
       final fallbackTrade = _trade.text
           .split(',')
           .map((e) => e.trim())
@@ -287,6 +422,74 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
           ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              if (widget.isInitialCompletion) ...[
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.emerald.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.emerald.withOpacity(0.25)),
+                  ),
+                  child: const Text(
+                    'Complétez votre profil en choisissant votre zone d’intervention. Vous pouvez utiliser le GPS, rechercher une adresse dans la carte ou sélectionner un point directement.',
+                    style: TextStyle(color: AppColors.slate800, height: 1.4),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              _section(
+                title: 'Localisation professionnelle',
+                subtitle: 'Votre position aide les clients à trouver des artisans proches.',
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _isLocating || _busy ? null : _captureCurrentPosition,
+                      icon: _isLocating
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.my_location),
+                      label: const Text('Utiliser ma position actuelle'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  CasablancaMapView(
+                    height: 320,
+                    providers: const [],
+                    onProviderSelected: (_) {},
+                    isPickerMode: true,
+                    pickerMarkerLabel: 'Position professionnelle',
+                    enableAddressSearch: true,
+                    isGpsActive: _hasLocation && _isGpsLocation,
+                    userLat: _latitude,
+                    userLon: _longitude,
+                    onLocationPicked: (latitude, longitude) =>
+                        _selectProfileLocation(
+                          latitude,
+                          longitude,
+                          'Point choisi sur la carte (${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)})',
+                        ),
+                    onAddressSelected: (latitude, longitude, address) =>
+                        _selectProfileLocation(latitude, longitude, address),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _hasLocation
+                        ? 'Lieu : ${_locationAddress.isEmpty ? 'Point choisi sur la carte' : _locationAddress}\nQuartier détecté : $_district'
+                        : 'Choisissez une position GPS, recherchez une adresse dans la carte ou touchez directement un point.',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _hasLocation ? AppColors.slate700 : AppColors.amberText,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
               _section(
                 title: 'Profil public',
                 subtitle: 'Ces informations alimentent votre fiche artisan.',
@@ -294,7 +497,6 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
                   TextField(controller: _name, decoration: const InputDecoration(labelText: 'Nom professionnel')),
                   TextField(controller: _bio, maxLines: 3, decoration: const InputDecoration(labelText: 'À propos de votre travail')),
                   TextField(controller: _trade, decoration: const InputDecoration(labelText: 'Métiers (séparés par des virgules)')),
-                  TextField(controller: _district, decoration: const InputDecoration(labelText: 'Quartier à Casablanca')),
                   Row(children: [
                     Expanded(child: TextField(controller: _rate, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Tarif indicatif (MAD/h)'))),
                     const SizedBox(width: 12),

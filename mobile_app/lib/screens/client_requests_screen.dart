@@ -16,6 +16,49 @@ class _ClientRequestsScreenState extends State<ClientRequestsScreen> {
   List<ServiceRequestModel> _requests = [];
   bool _isLoading = true;
   String? _errorMessage;
+  int _selectedFilter = 0;
+
+  List<ServiceRequestModel> get _visibleRequests => switch (_selectedFilter) {
+    0 => _requests.where((request) => !request.isClosed).toList(),
+    1 => _requests
+        .where((request) => request.isClosed && request.status != 'DISPUTE')
+        .toList(),
+    _ => _requests.where((request) => request.status == 'DISPUTE').toList(),
+  };
+
+  Widget _buildRequestFilters() {
+    final labels = AppI18n.isArabic
+        ? const ['المفتوحة', 'المغلقة', 'المبلغ عنها']
+        : const ['Ouvertes', 'Fermées', 'Signalées'];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: List.generate(labels.length, (index) {
+            final selected = _selectedFilter == index;
+            return Padding(
+              padding: const EdgeInsetsDirectional.only(end: 8),
+              child: ChoiceChip(
+                label: Text(labels[index]),
+                selected: selected,
+                selectedColor: AppColors.emerald,
+                backgroundColor: Colors.white,
+                side: BorderSide(
+                  color: selected ? AppColors.emerald : AppColors.slate300,
+                ),
+                labelStyle: TextStyle(
+                  color: selected ? Colors.white : AppColors.slate700,
+                  fontWeight: FontWeight.w600,
+                ),
+                onSelected: (_) => setState(() => _selectedFilter = index),
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -90,23 +133,29 @@ class _ClientRequestsScreenState extends State<ClientRequestsScreen> {
             : RefreshIndicator(
                 onRefresh: _loadRequests,
                 color: AppColors.emerald,
-                child: _requests.isEmpty
-                    ? ListView(
-                        children: [
-                          const SizedBox(height: 100),
-                          Center(
-                            child: Text(
-                              AppI18n.isArabic ? 'لا توجد طلبات حالياً.' : 'Aucune demande pour le moment.',
-                              style: const TextStyle(color: AppColors.slate500),
-                            ),
-                          ),
-                        ],
-                      )
-                    : ListView.builder(
+                child: ListView.builder(
                         padding: const EdgeInsets.all(16),
-                        itemCount: _requests.length,
+                        itemCount: _visibleRequests.length + 1,
                         itemBuilder: (ctx, idx) {
-                          final req = _requests[idx];
+                          if (idx == 0) return _buildRequestFilters();
+                          if (_visibleRequests.isEmpty) {
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 54),
+                              child: Center(
+                                child: Text(
+                                  AppI18n.isArabic
+                                      ? (_requests.isEmpty
+                                            ? 'لا توجد طلبات حالياً.'
+                                            : 'لا توجد طلبات في هذه الفئة.')
+                                      : (_requests.isEmpty
+                                            ? 'Aucune demande pour le moment.'
+                                            : 'Aucune demande dans cette catégorie.'),
+                                  style: const TextStyle(color: AppColors.slate500),
+                                ),
+                              ),
+                            );
+                          }
+                          final req = _visibleRequests[idx - 1];
                           final isClosed = req.isClosed;
                           return Container(
                             margin: const EdgeInsets.only(bottom: 12),
@@ -138,8 +187,10 @@ class _ClientRequestsScreenState extends State<ClientRequestsScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text(
+                                  Expanded(child: Text(
                                     req.serviceCategory,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: isClosed
                                           ? AppColors.slate500
@@ -147,8 +198,8 @@ class _ClientRequestsScreenState extends State<ClientRequestsScreen> {
                                       fontWeight: FontWeight.bold,
                                       fontSize: 12,
                                     ),
-                                  ),
-                                  Container(
+                                  )),
+                                  Flexible(child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
                                       vertical: 2,
@@ -165,6 +216,8 @@ class _ClientRequestsScreenState extends State<ClientRequestsScreen> {
                                       isClosed
                                           ? '${AppI18n.closedBadgeLabel} • ${AppI18n.translateStatus(req.status)}'
                                           : AppI18n.translateStatus(req.status),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         color: isClosed
                                             ? AppColors.slate600
@@ -175,7 +228,7 @@ class _ClientRequestsScreenState extends State<ClientRequestsScreen> {
                                         fontSize: 10,
                                       ),
                                     ),
-                                  ),
+                                  )),
                                 ],
                               ),
                               subtitle: Column(

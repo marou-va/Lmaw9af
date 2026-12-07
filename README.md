@@ -13,7 +13,7 @@ Plateforme marocaine de mise en relation directe entre clients et artisans / pre
 5. **Transparence Tarifaire & Devis Figé :** Calcul vérifié serveur : `Total = Main d'œuvre + Déplacement + Matériel`.
 6. **Confidentialité & Protection de la Vie Privée (Loi CNDP 09-08) :** L'adresse exacte du domicile reste rigoureusement masquée tant que les deux parties n'ont pas validé le devis.
 7. **Deux Modes de Déplacement :** Mode A (Le client se déplace) ou Mode B (L'artisan se déplace à domicile) ou Sans déplacement.
-8. **Stockage S3 :** Fichiers portfolio publics et coffre-fort privé pour les pièces d'identité CIN avec URLs signées temporaires.
+8. **Stockage d'images Cloudinary :** Photos de demandes, réalisations et pièces jointes publiques via un preset unsigned; les pièces d'identité CIN restent privées.
 
 ---
 
@@ -74,6 +74,13 @@ cd mobile_app
 flutter pub get
 ```
 
+Le backend utilise Cloudinary pour les photos de demandes, les réalisations et les photos
+envoyées dans la messagerie. Le preset unsigned `flutter_Lmaw9af` place les fichiers dans
+`flutter_uploads`. Pour un lancement local sans Docker, créez `backend/.env` à partir de
+`backend/.env.example`. Le Cloud name et le preset sont publics par conception pour un preset
+unsigned; aucune clé API ni clé secrète Cloudinary ne doit être ajoutée au dépôt. Les documents
+de vérification (CIN) restent dans le stockage privé local et ne sont pas envoyés avec ce preset.
+
 ### 2. Lancer les trois services
 
 Laissez chaque commande tourner dans son propre terminal :
@@ -131,8 +138,15 @@ d’infrastructure, mais le backend actuel utilise son stockage mémoire pour le
   intervention en mode B ; en mode A, le client peut déclarer la durée à la clôture. Ce relevé
   est facultatif. Les positions et historiques sont en mémoire : ils disparaissent au redémarrage
   du backend.
-- La carte de suivi est une représentation locale de Casablanca, sans tuiles cartographiques
-  tierces. Les permissions de localisation doivent être autorisées sur l’appareil.
+- Les cartes utilisent les tuiles OpenStreetMap et affichent les positions partagées ainsi
+  que le tracé routier lorsqu’un moteur OSRM est configuré. Les permissions de localisation
+  doivent être autorisées sur l’appareil.
+- Pour obtenir une distance, une durée et un tracé sur les routes OSM, définissez
+  `OSRM_BASE_URL` avec l’adresse d’un serveur OSRM privé (ex. `http://osrm:5000` depuis
+  Docker, ou `http://localhost:5000` en lancement local). Sans ce réglage, l’API conserve
+  l’estimation indicative actuelle et la carte montre un segment direct. Le serveur de
+  démonstration OSRM est réservé à un usage non commercial raisonnable, limité à une requête
+  par seconde et sans garantie de disponibilité ([règles du serveur de démonstration](https://github.com/Project-OSRM/osrm-backend/wiki/Demo-server)).
 
 ### Afficher la base PostGIS dans pgAdmin (optionnel)
 

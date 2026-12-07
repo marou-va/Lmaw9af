@@ -41,6 +41,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
   final Set<String> _sharingUserIds = {};
   bool _isSharingLocation = false;
   bool _isRecording = false;
+  bool _requestDetailsExpanded = false;
 
   bool get isProvider => ApiService.currentUser?.role == UserRole.provider;
   bool get isClient => ApiService.currentUser?.role == UserRole.client;
@@ -193,9 +194,12 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
             destLat: provider!.latitude,
             destLon: provider!.longitude,
             displacementMode: req.displacementMode,
+            providerId: req.providerId,
           );
           if (mounted) {
-            setState(() => _fallbackTripEstimate = TripEstimateModel.fromJson(est));
+            setState(
+              () => _fallbackTripEstimate = TripEstimateModel.fromJson(est),
+            );
           }
         } catch (_) {}
       }
@@ -353,83 +357,18 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
   }
 
   Future<bool> _askForTravelOutcome() async {
-    final priceController = TextEditingController();
-    final minutesController = TextEditingController();
     final priceRequired = req.displacementMode == 'MODE_B_PROVIDER_MOVES';
-    final result = await showDialog<bool>(
+    return await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AppI18n.travelOutcomeTitle),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(AppI18n.travelOutcomeDescription),
-            if (priceRequired)
-              TextField(
-                controller: priceController,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: AppI18n.actualTravelPrice,
-                ),
-              ),
-            TextField(
-              controller: minutesController,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: AppI18n.actualTravelMinutes,
-              ),
-            ),
-          ],
+      builder: (_) => _TravelOutcomeDialog(
+        priceRequired: priceRequired,
+        onSave: (price, minutes) => ApiService.submitTravelOutcome(
+          requestId: req.id,
+          actualTravelPrice: price,
+          actualTravelMinutes: minutes,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Annuler'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(AppI18n.continueWithoutOutcome),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final minutes = int.tryParse(minutesController.text.trim());
-              final price = priceRequired
-                  ? double.tryParse(priceController.text.trim())
-                  : 0.0;
-              if (minutes == null ||
-                  minutes < 1 ||
-                  (priceRequired && (price == null || price < 0))) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(AppI18n.invalidTravelOutcome)),
-                );
-                return;
-              }
-              try {
-                await ApiService.submitTravelOutcome(
-                  requestId: req.id,
-                  actualTravelPrice: price ?? 0,
-                  actualTravelMinutes: minutes,
-                );
-                if (dialogContext.mounted) Navigator.pop(dialogContext, true);
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(e.toString()),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
-                }
-              }
-            },
-            child: Text(AppI18n.saveOutcome),
-          ),
-        ],
       ),
-    );
-    priceController.dispose();
-    minutesController.dispose();
-    return result ?? false;
+    ) ?? false;
   }
 
   Future<void> _finishWork() async {
@@ -635,6 +574,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     final bool travelAllowed = req.displacementMode == 'MODE_B_PROVIDER_MOVES';
     Map<String, dynamic> recommendation = {};
     try {
+      await _captureProviderLocationForEstimate();
       recommendation = await ApiService.getQuoteRecommendation(req.id);
     } catch (e) {
       if (mounted && travelAllowed) {
@@ -660,23 +600,21 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     );
     final travelCtrl = TextEditingController(
       text: travelAllowed
-          ? (latestQuote == null || latestQuote!.travelPriceRecommended
-                ? ''
-                : latestQuote!.travelPrice.toStringAsFixed(0))
+          ? (latestQuote != null && !latestQuote!.travelPriceRecommended
+                ? latestQuote!.travelPrice.toStringAsFixed(0)
+                : recommendedTravelPrice.round().toString())
           : '0',
     );
     final travelMinutesCtrl = TextEditingController(
       text:
-          latestQuote != null &&
-              latestQuote!.estimatedTravelMinutes > 0 &&
-              !latestQuote!.estimatedTravelMinutesRecommended
+          latestQuote != null && !latestQuote!.estimatedTravelMinutesRecommended
           ? latestQuote!.estimatedTravelMinutes.toString()
-          : '',
+          : recommendedTravelMinutes.toString(),
     );
     final durationCtrl = TextEditingController(
-      text: latestQuote == null || latestQuote!.estimatedDurationRecommended
-          ? ''
-          : latestQuote!.estimatedDuration,
+      text: latestQuote != null && !latestQuote!.estimatedDurationRecommended
+          ? latestQuote!.estimatedDuration
+          : recommendedWorkDuration,
     );
     final notesCtrl = TextEditingController(text: latestQuote?.notes ?? '');
     final justifCtrl = TextEditingController(
@@ -1097,6 +1035,20 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     );
   }
 
+  Future<void> _captureProviderLocationForEstimate() async {
+    if (!isProvider || req.displacementMode != 'MODE_B_PROVIDER_MOVES') return;
+    try {
+      final current = await LocationService.getCurrentPosition();
+      if (current == null) return;
+      await ApiService.updateProviderLocation(
+        latitude: current.latitude,
+        longitude: current.longitude,
+      );
+    } catch (_) {
+      // L'API utilisera la dernière position connue, puis le domicile du profil.
+    }
+  }
+
   // Modal Artisan : Déclarer un retard
   void _openDeclareDelayDialog() {
     int selectedMinutes = 30;
@@ -1270,6 +1222,8 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
           elevation: 0.5,
           title: Text(
             req.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: AppColors.slate900,
               fontSize: 15,
@@ -1365,9 +1319,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
+                                Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 6,
                                   children: [
                                     Column(
                                       crossAxisAlignment:
@@ -1385,7 +1341,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                         Text(
                                           req.isClosed
                                               ? '${AppI18n.closedBadgeLabel} • ${AppI18n.translateStatus(req.status)}'
-                                              : AppI18n.translateStatus(req.status),
+                                              : AppI18n.translateStatus(
+                                                  req.status,
+                                                ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontWeight: FontWeight.bold,
                                             fontSize: 14,
@@ -1482,12 +1442,101 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                   ],
                                 ),
                                 const Divider(height: 18),
-                                Text(
-                                  req.description,
-                                  style: const TextStyle(
-                                    color: AppColors.slate700,
-                                    fontSize: 12,
+                                ExpansionTile(
+                                  tilePadding: EdgeInsets.zero,
+                                  childrenPadding: const EdgeInsets.only(
+                                    bottom: 8,
                                   ),
+                                  initiallyExpanded: _requestDetailsExpanded,
+                                  onExpansionChanged: (expanded) => setState(
+                                    () => _requestDetailsExpanded = expanded,
+                                  ),
+                                  leading: const Icon(
+                                    Icons.description_outlined,
+                                    color: AppColors.emerald,
+                                  ),
+                                  title: const Text(
+                                    'Détails de la demande',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    req.description,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppColors.slate700,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  children: [
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        req.description,
+                                        style: const TextStyle(
+                                          color: AppColors.slate700,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                    if (req.materialsNeeded
+                                        .trim()
+                                        .isNotEmpty) ...[
+                                      const SizedBox(height: 10),
+                                      const Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Text(
+                                          'Fournitures ou pièces nécessaires',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: AppColors.slate600,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Text(
+                                          req.materialsNeeded,
+                                          style: const TextStyle(
+                                            color: AppColors.slate700,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    if (req.casablancaDistrict.isNotEmpty) ...[
+                                      const SizedBox(height: 10),
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Text(
+                                          'Quartier : ${req.casablancaDistrict}',
+                                          style: const TextStyle(
+                                            color: AppColors.slate700,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    if (req.incidentAddress.isNotEmpty) ...[
+                                      const SizedBox(height: 6),
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Text(
+                                          'Lieu d’intervention : ${req.incidentAddress}',
+                                          style: const TextStyle(
+                                            color: AppColors.slate700,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                                 const SizedBox(height: 8),
                                 Container(
@@ -1572,8 +1621,12 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                               child: Image.network(
                                                 url,
                                                 fit: BoxFit.cover,
-                                                errorBuilder: (context, error, stackTrace) =>
-                                                    const Center(
+                                                errorBuilder:
+                                                    (
+                                                      context,
+                                                      error,
+                                                      stackTrace,
+                                                    ) => const Center(
                                                       child: Icon(
                                                         Icons
                                                             .image_not_supported_outlined,
@@ -1619,26 +1672,31 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Row(
-                                        children: [
-                                          const Icon(
-                                            Icons.receipt_long,
-                                            color: AppColors.emerald,
-                                            size: 20,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            '${AppI18n.quoteTitle} (v${latestQuote!.version})',
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 14,
+                                      Expanded(
+                                        child: Row(
+                                          children: [
+                                            const Icon(
+                                              Icons.receipt_long,
+                                              color: AppColors.emerald,
+                                              size: 20,
                                             ),
-                                          ),
-                                        ],
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                '${AppI18n.quoteTitle} (v${latestQuote!.version})',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 14,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
+                                      const SizedBox(width: 8),
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 8,
@@ -1654,6 +1712,8 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                           AppI18n.translateQuoteStatus(
                                             latestQuote!.status,
                                           ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                             color: AppColors.emeraldText,
                                             fontSize: 11,
@@ -1778,23 +1838,31 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                       borderRadius: BorderRadius.circular(10),
                                     ),
                                     child: Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
                                       children: [
-                                        Text(
-                                          AppI18n.totalCash,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 13,
-                                            color: AppColors.emeraldText,
+                                        Expanded(
+                                          child: Text(
+                                            AppI18n.totalCash,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 13,
+                                              color: AppColors.emeraldText,
+                                            ),
                                           ),
                                         ),
-                                        Text(
-                                          '${latestQuote!.totalPrice.toInt()} MAD',
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w900,
-                                            fontSize: 18,
-                                            color: AppColors.emerald,
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '${latestQuote!.totalPrice.toInt()} MAD',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 18,
+                                                color: AppColors.emerald,
+                                              ),
+                                            ),
                                           ),
                                         ),
                                       ],
@@ -2022,6 +2090,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                           const SizedBox(height: 14),
 
                           if (req.isAddressUnlocked &&
+                              req.displacementMode == 'MODE_B_PROVIDER_MOVES' &&
                               [
                                 'ACCEPTED',
                                 'IN_PROGRESS',
@@ -2052,34 +2121,40 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                           ),
                                         ),
                                       ),
-                                      FilledButton.icon(
-                                        style: FilledButton.styleFrom(
-                                          backgroundColor: _isSharingLocation
-                                              ? Colors.red.shade600
-                                              : AppColors.emerald,
-                                          visualDensity: VisualDensity.compact,
+                                      if (isProvider)
+                                        FilledButton.icon(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: _isSharingLocation
+                                                ? Colors.red.shade600
+                                                : AppColors.emerald,
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                          ),
+                                          onPressed: _isSharingLocation
+                                              ? _stopLocationSharing
+                                              : _startLocationSharing,
+                                          icon: Icon(
+                                            _isSharingLocation
+                                                ? Icons.stop_circle_outlined
+                                                : Icons.my_location,
+                                            size: 16,
+                                          ),
+                                          label: Text(
+                                            _isSharingLocation
+                                                ? AppI18n.stopSharing
+                                                : 'Actualiser ma position',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                            ),
+                                          ),
                                         ),
-                                        onPressed: _isSharingLocation
-                                            ? _stopLocationSharing
-                                            : _startLocationSharing,
-                                        icon: Icon(
-                                          _isSharingLocation
-                                              ? Icons.stop_circle_outlined
-                                              : Icons.my_location,
-                                          size: 16,
-                                        ),
-                                        label: Text(
-                                          _isSharingLocation
-                                              ? AppI18n.stopSharing
-                                              : AppI18n.shareMyLocation,
-                                          style: const TextStyle(fontSize: 12),
-                                        ),
-                                      ),
                                     ],
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    AppI18n.trackingPrivacy,
+                                    isProvider
+                                        ? 'Votre position GPS est suivie pendant le déplacement vers le lieu d’intervention.'
+                                        : 'La carte suit le déplacement de l’artisan vers le lieu d’intervention.',
                                     style: const TextStyle(
                                       fontSize: 11,
                                       color: AppColors.slate500,
@@ -2096,7 +2171,17 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                     destinationLat: req.latitude,
                                     destinationLon: req.longitude,
                                     destinationLabel: 'Lieu d\'intervention',
-                                    liveLocations: _liveLocations,
+                                    liveLocations: _liveLocations
+                                        .where(
+                                          (location) =>
+                                              location.role == 'PROVIDER',
+                                        )
+                                        .toList(),
+                                    routePoints:
+                                        (req.tripEstimate ??
+                                                _fallbackTripEstimate)
+                                            ?.routePoints ??
+                                        const [],
                                   ),
                                   if (_liveLocations.isEmpty)
                                     Padding(
@@ -2397,11 +2482,15 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
             children: [
               const Icon(Icons.route, color: AppColors.emerald, size: 18),
               const SizedBox(width: 6),
-              Text(
-                AppI18n.estimatedTripTitle,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 13,
+              Expanded(
+                child: Text(
+                  AppI18n.estimatedTripTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ],
@@ -2432,16 +2521,140 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
   }
 
   Widget _buildPriceCol(String label, String value) {
-    return Column(
-      children: [
-        Text(
-          label,
-          style: const TextStyle(color: AppColors.slate500, fontSize: 11),
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppColors.slate500, fontSize: 11),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TravelOutcomeDialog extends StatefulWidget {
+  final bool priceRequired;
+  final Future<void> Function(double price, int minutes) onSave;
+
+  const _TravelOutcomeDialog({
+    required this.priceRequired,
+    required this.onSave,
+  });
+
+  @override
+  State<_TravelOutcomeDialog> createState() => _TravelOutcomeDialogState();
+}
+
+class _TravelOutcomeDialogState extends State<_TravelOutcomeDialog> {
+  final _priceController = TextEditingController();
+  final _minutesController = TextEditingController();
+  bool _isSaving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _priceController.dispose();
+    _minutesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final minutes = int.tryParse(_minutesController.text.trim());
+    final price = widget.priceRequired
+        ? double.tryParse(_priceController.text.trim())
+        : 0.0;
+    if (minutes == null ||
+        minutes < 1 ||
+        (widget.priceRequired && (price == null || price < 0))) {
+      setState(() => _error = AppI18n.invalidTravelOutcome);
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave(price ?? 0, minutes);
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+          _error = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(AppI18n.travelOutcomeTitle),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(AppI18n.travelOutcomeDescription),
+            if (widget.priceRequired)
+              TextField(
+                controller: _priceController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: AppI18n.actualTravelPrice,
+                ),
+              ),
+            TextField(
+              controller: _minutesController,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: AppI18n.actualTravelMinutes,
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: const TextStyle(color: Colors.red, fontSize: 12),
+              ),
+            ],
+          ],
         ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+          child: const Text('Annuler'),
+        ),
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context, true),
+          child: Text(AppI18n.continueWithoutOutcome),
+        ),
+        FilledButton(
+          onPressed: _isSaving ? null : _save,
+          child: _isSaving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(AppI18n.saveOutcome),
         ),
       ],
     );
