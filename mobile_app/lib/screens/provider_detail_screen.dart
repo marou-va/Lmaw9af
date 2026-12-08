@@ -7,8 +7,17 @@ import 'create_request_screen.dart';
 
 class ProviderDetailScreen extends StatefulWidget {
   final ProviderProfileModel initialProvider;
+  final double? userLat;
+  final double? userLon;
+  final bool isGpsActive;
 
-  const ProviderDetailScreen({super.key, required this.initialProvider});
+  const ProviderDetailScreen({
+    super.key,
+    required this.initialProvider,
+    this.userLat,
+    this.userLon,
+    this.isGpsActive = false,
+  });
 
   @override
   State<ProviderDetailScreen> createState() => _ProviderDetailScreenState();
@@ -336,7 +345,12 @@ class _ProviderDetailScreenState extends State<ProviderDetailScreen> {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => CreateRequestScreen(provider: provider),
+                      builder: (_) => CreateRequestScreen(
+                        provider: provider,
+                        initialLat: widget.userLat,
+                        initialLon: widget.userLon,
+                        isInitialGps: widget.isGpsActive,
+                      ),
                     ),
                   );
                 },

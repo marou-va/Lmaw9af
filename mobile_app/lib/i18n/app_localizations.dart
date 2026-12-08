@@ -63,13 +63,19 @@ class AppI18n {
       isArabic ? 'جميع أحياء الدار البيضاء' : 'Tous les quartiers';
   static String get allCategories =>
       isArabic ? 'جميع الحرف' : 'Tous les métiers';
+  static String get tradeFilterLabel => isArabic ? 'المهنة' : 'Métier';
+  static String get districtFilterLabel => isArabic ? 'الحي' : 'Quartier';
+  static String get exploreFilters =>
+      isArabic ? 'تصفية الحرفيين' : 'Filtrer les artisans';
+  static String get clearFilters =>
+      isArabic ? 'مسح' : 'Effacer';
   static String get gpsActiveLabel =>
       isArabic ? 'موقعي الحالي (GPS)' : 'Ma position actuelle (GPS)';
   static String get gpsOffLabel =>
-      isArabic ? 'البحث بالحي يدوياً' : 'Recherche manuelle par quartier';
+      isArabic ? 'البحث اليدوي عن عنوان' : 'Recherche manuelle par adresse';
   static String get knnTitle => isArabic
-      ? 'أقرب 3 معلمين لموقعك (KNN)'
-      : 'Top 3 artisans les plus proches (KNN)';
+      ? 'أقرب 5 معلمين لموقعك (KNN)'
+      : 'Top 5 artisans les plus proches (KNN)';
   static String get artisansCountSuffix => isArabic
       ? 'معلمين موثوقين بالدار البيضاء'
       : 'artisans vérifiés à Casablanca';
@@ -192,8 +198,29 @@ class AppI18n {
       ? 'المشاركة اختيارية، ولا يراها سوى طرفي الطلب، وتتوقف عند انتهاء الطلب.'
       : 'Le partage est volontaire, visible uniquement par les deux participants et s’arrête à la fin de la demande.';
   static String get trackingWaiting => isArabic
-      ? 'ستظهر الخريطة عند تفعيل أحد المشاركين للمشاركة.'
-      : 'La carte s’affichera lorsqu’un participant aura activé le partage.';
+      ? 'تُعرض خريطة OpenStreetMap أعلاه؛ فعّل «مشاركة موقعي» لتتبع المسار المباشر.'
+      : 'Activez « Partager ma position » pour diffuser votre trajet en direct sur la carte OSM.';
+  static String get requestPhotosTitle => isArabic
+      ? 'صور الطلب المرفقة'
+      : 'Photos de la demande';
+  static String get openedAtLabel => isArabic ? 'تاريخ الفتح' : 'Ouverte le';
+  static String get closedAtLabel => isArabic ? 'تاريخ الإغلاق' : 'Fermée le';
+  static String get closedBadgeLabel => isArabic ? 'مغلقة' : 'Fermée';
+  static String get estimatedTripTitle => isArabic
+      ? 'تقدير المسار والمدة والتنقل'
+      : 'Estimation trajet, durée & déplacement';
+
+  static String formatDateTime(String? iso) {
+    if (iso == null || iso.trim().isEmpty) return '—';
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return iso;
+    final dd = dt.day.toString().padLeft(2, '0');
+    final mm = dt.month.toString().padLeft(2, '0');
+    final yyyy = dt.year.toString();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$dd/$mm/$yyyy $hh:$min';
+  }
   static String get travelOutcomeTitle =>
       isArabic ? 'التنقل الفعلي المنجز' : 'Trajet réellement effectué';
   static String get travelOutcomeDescription => isArabic
@@ -230,6 +257,22 @@ class AppI18n {
   static String get writeMessageHint =>
       isArabic ? 'اكتب رسالتك هنا...' : 'Écrire un message...';
 
+  static String translateUrgency(String urgency) {
+    if (isArabic) {
+      switch (urgency) {
+        case 'FLEXIBLE': return 'موعد مرن';
+        case 'WITHIN_48H': return 'خلال 48 ساعة';
+        case 'EMERGENCY': return 'عاجل';
+        default: return 'هذا الأسبوع';
+      }
+    }
+    switch (urgency) {
+      case 'FLEXIBLE': return 'Flexible';
+      case 'WITHIN_48H': return 'Sous 48 h';
+      case 'EMERGENCY': return 'Urgent';
+      default: return 'Cette semaine';
+    }
+  }
   static String translateStatus(String status) {
     if (!isArabic) {
       switch (status) {

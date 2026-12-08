@@ -15,6 +15,11 @@ interface WeightedValue {
   weight: number;
 }
 
+export interface DrivingEstimateOverride {
+  drivingDistanceKm: number;
+  durationMinutes: number;
+}
+
 export class QuoteRecommendationService {
   static recommend(
     request: ServiceRequest,
@@ -22,6 +27,7 @@ export class QuoteRecommendationService {
     requests: ServiceRequest[],
     providers: ProviderProfile[],
     quotes: Quote[],
+    drivingEstimate?: DrivingEstimateOverride | null,
   ): QuoteRecommendation {
     const directDistance = GeoService.calculateDistanceKm(
       request.latitude,
@@ -29,7 +35,8 @@ export class QuoteRecommendationService {
       provider.latitude,
       provider.longitude,
     );
-    const driving = GeoService.estimateDrivingTimeAndDistance(directDistance);
+    const driving = drivingEstimate ??
+      GeoService.estimateDrivingTimeAndDistance(directDistance);
     const canChargeTravel = request.displacementMode === 'MODE_B_PROVIDER_MOVES';
     const baselinePrice = canChargeTravel
       ? GeoService.suggestTravelCost(driving.drivingDistanceKm)

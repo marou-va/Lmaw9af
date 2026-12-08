@@ -16,7 +16,6 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _isLoading = false;
   String? _errorMsg;
   String _selectedRole = 'CLIENT'; // 'CLIENT' ou 'PROVIDER'
-  String _selectedDistrict = 'Maârif';
   String _selectedTrade = 'Plomberie';
 
   final _emailCtrl = TextEditingController();
@@ -52,7 +51,6 @@ class _AuthScreenState extends State<AuthScreen> {
           fullName: _nameCtrl.text.trim(),
           phone: _phoneCtrl.text.trim(),
           chosenRole: _selectedRole,
-          casablancaDistrict: _selectedDistrict,
           trades: [_selectedTrade],
         );
       }
@@ -373,23 +371,6 @@ class _AuthScreenState extends State<AuthScreen> {
                                       .toList(),
                                   onChanged: (v) {
                                     if (v != null) setState(() => _selectedTrade = v);
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  value: _selectedDistrict,
-                                  decoration: InputDecoration(
-                                    labelText: AppI18n.isArabic ? 'الحي' : 'Quartier',
-                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                                    isDense: true,
-                                  ),
-                                  items: ['Maârif', 'Bourgogne', 'Derb Sultan', 'Gauthier', 'Anfa Supérieur', 'Hay Hassani', 'Oulfa', 'Sidi Maârouf']
-                                      .map((d) => DropdownMenuItem(value: d, child: Text(d, style: const TextStyle(fontSize: 12))))
-                                      .toList(),
-                                  onChanged: (v) {
-                                    if (v != null) setState(() => _selectedDistrict = v);
                                   },
                                 ),
                               ),

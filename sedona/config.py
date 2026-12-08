@@ -16,6 +16,7 @@ KAFKA_TOPICS_INPUT = [
     "lmaw9af.requests.created",
     "lmaw9af.quotes.accepted",
     "lmaw9af.requests.closed",
+    "lmaw9af.tracking.locations",
 ]
 
 # Topics Kafka de sortie (résultats d'analyse spatiale)
@@ -64,8 +65,8 @@ SPARK_MASTER_URL = os.environ.get("SPARK_MASTER_URL", "spark://spark-master:7077
 SPARK_APP_NAME = "LMAW9AF-Sedona-Spatial-Analytics"
 
 # Paramètres du streaming structuré (micro-batch)
-STREAMING_TRIGGER_INTERVAL = "30 seconds"  # Intervalle de déclenchement du micro-batch
-STREAMING_CHECKPOINT_DIR = "/app/output/checkpoints"
+STREAMING_TRIGGER_INTERVAL = "5 seconds"  # Suivi GPS quasi temps réel et micro-batch spatial
+STREAMING_CHECKPOINT_DIR = os.environ.get("STREAMING_CHECKPOINT_DIR", "/app/output/checkpoints")
 
 # Paramètres d'analyse spatiale
 KNN_K = 3                  # Nombre de prestataires les plus proches à trouver

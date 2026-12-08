@@ -75,8 +75,13 @@ def load_districts(spark: SparkSession) -> DataFrame:
     """
     logger.info("Chargement des quartiers de Casablanca...")
 
-    districts = get_district_centroids_list()
-    districts_df = spark.createDataFrame(districts)
+    districts_query = """
+    (SELECT id AS district_id,name_fr,name_ar,zone,
+            ST_X(centroid_geom) AS longitude,ST_Y(centroid_geom) AS latitude,
+            ST_AsText(service_area_geom) AS polygon_wkt
+     FROM app_districts WHERE is_active=TRUE) AS districts_subquery
+    """
+    districts_df = spark.read.jdbc(url=JDBC_URL,table=districts_query,properties=JDBC_PROPERTIES)
 
     # Création des géométries Sedona
     districts_df = districts_df.withColumn(
@@ -104,15 +109,15 @@ def load_providers(spark: SparkSession) -> DataFrame:
         p.id AS provider_id,
         p.user_id,
         p.public_name,
-        p.casablanca_district_id AS district_id,
+        p.district_id,
         p.average_rating,
         p.reviews_count,
         p.indicative_hourly_rate,
         p.is_available,
         p.verification_status,
-        ST_X(p.location_coords) AS longitude,
-        ST_Y(p.location_coords) AS latitude
-    FROM provider_profiles p
+        ST_X(p.location_geom) AS longitude,
+        ST_Y(p.location_geom) AS latitude
+    FROM app_providers p
     WHERE p.verification_status = 'APPROVED'
     ) AS providers_query
     """
@@ -145,14 +150,14 @@ def load_requests(spark: SparkSession) -> DataFrame:
         sr.client_id,
         sr.provider_id,
         sr.category_id,
-        sr.casablanca_district_id AS district_id,
+        sr.district_id,
         sr.status,
         sr.displacement_mode,
         sr.created_at,
         sr.completed_at,
-        ST_X(sr.client_coords) AS longitude,
-        ST_Y(sr.client_coords) AS latitude
-    FROM service_requests sr
+        ST_X(sr.client_geom) AS longitude,
+        ST_Y(sr.client_geom) AS latitude
+    FROM app_service_requests sr
     ) AS requests_query
     """
 

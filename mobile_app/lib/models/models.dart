@@ -165,6 +165,8 @@ class ProviderProfileModel {
   final String casablancaDistrict;
   final double latitude;
   final double longitude;
+  final String? locationAddress;
+  final bool profileCompleted;
   final String
   verificationStatus; // 'APPROVED', 'PENDING', 'REJECTED', 'SUSPENDED'
   final String? verificationNotes;
@@ -176,6 +178,8 @@ class ProviderProfileModel {
   final List<String> languages;
   final double? distanceKm;
   final DrivingEstimateModel? drivingEstimate;
+  final int openRequestsCount;
+  final int closedRequestsCount;
   final String? cinNumber;
   final String? cinRectoUrl;
   final String? cinVersoUrl;
@@ -191,6 +195,8 @@ class ProviderProfileModel {
     required this.casablancaDistrict,
     required this.latitude,
     required this.longitude,
+    this.locationAddress,
+    this.profileCompleted = true,
     required this.verificationStatus,
     this.verificationNotes,
     required this.averageRating,
@@ -201,6 +207,8 @@ class ProviderProfileModel {
     this.languages = const ['Darija', 'Français'],
     this.distanceKm,
     this.drivingEstimate,
+    this.openRequestsCount = 0,
+    this.closedRequestsCount = 0,
     this.cinNumber,
     this.cinRectoUrl,
     this.cinVersoUrl,
@@ -226,6 +234,8 @@ class ProviderProfileModel {
       casablancaDistrict: json['casablancaDistrict'] ?? 'Maârif',
       latitude: (json['latitude'] as num?)?.toDouble() ?? 33.5821,
       longitude: (json['longitude'] as num?)?.toDouble() ?? -7.6366,
+      locationAddress: json['locationAddress']?.toString(),
+      profileCompleted: json['profileCompleted'] as bool? ?? true,
       verificationStatus: json['verificationStatus'] ?? 'PENDING',
       verificationNotes: json['verificationNotes'],
       averageRating: (json['averageRating'] as num?)?.toDouble() ?? 0.0,
@@ -243,6 +253,8 @@ class ProviderProfileModel {
       drivingEstimate: json['drivingEstimate'] != null
           ? DrivingEstimateModel.fromJson(json['drivingEstimate'])
           : null,
+      openRequestsCount: (json['openRequestsCount'] as num?)?.toInt() ?? 0,
+      closedRequestsCount: (json['closedRequestsCount'] as num?)?.toInt() ?? 0,
       cinNumber: json['cinNumber'],
       cinRectoUrl: json['cinRectoUrl'],
       cinVersoUrl: json['cinVersoUrl'],
@@ -428,6 +440,51 @@ class LiveLocationModel {
   }
 }
 
+class TripEstimateModel {
+  final double crowDistanceKm;
+  final double drivingDistanceKm;
+  final int durationMinutes;
+  final double suggestedTravelCostMad;
+  final String? recommendedWorkDuration;
+  final List<List<double>> routePoints;
+
+  const TripEstimateModel({
+    required this.crowDistanceKm,
+    required this.drivingDistanceKm,
+    required this.durationMinutes,
+    required this.suggestedTravelCostMad,
+    this.recommendedWorkDuration,
+    this.routePoints = const [],
+  });
+
+  factory TripEstimateModel.fromJson(Map<String, dynamic> json) {
+    return TripEstimateModel(
+      crowDistanceKm: (json['crowDistanceKm'] as num?)?.toDouble() ?? 0.0,
+      drivingDistanceKm: (json['drivingDistanceKm'] as num?)?.toDouble() ?? 0.0,
+      durationMinutes: (json['durationMinutes'] as num?)?.toInt() ?? 0,
+      suggestedTravelCostMad:
+          (json['suggestedTravelCostMad'] as num?)?.toDouble() ?? 0.0,
+      recommendedWorkDuration: json['recommendedWorkDuration']?.toString(),
+      routePoints: (json['routePoints'] as List<dynamic>?)
+              ?.whereType<List<dynamic>>()
+              .where(
+                (point) =>
+                    point.length >= 2 &&
+                    point[0] is num &&
+                    point[1] is num,
+              )
+              .map(
+                (point) => [
+                  (point[0] as num).toDouble(),
+                  (point[1] as num).toDouble(),
+                ],
+              )
+              .toList() ??
+          const [],
+    );
+  }
+}
+
 class ServiceRequestModel {
   final String id;
   final String clientId;
@@ -438,16 +495,24 @@ class ServiceRequestModel {
   final String serviceCategory;
   final String title;
   final String description;
+  final String materialsNeeded;
+  final List<String> photos;
+  final String urgency;
   final String
   displacementMode; // 'MODE_A_CLIENT_MOVES', 'MODE_B_PROVIDER_MOVES', 'NO_TRAVEL'
   final String casablancaDistrict;
-  final String exactAddress;
+  final String incidentAddress;
   final double latitude;
   final double longitude;
   final String status;
   final DelayDeclarationModel? delayInfo;
   final TravelOutcomeModel? travelOutcome;
+  final TripEstimateModel? tripEstimate;
   final String scheduledAt;
+  final String createdAt;
+  final String updatedAt;
+  final String? completedAt;
+  final String? closedAt;
   final QuoteModel? latestQuote;
 
   ServiceRequestModel({
@@ -460,24 +525,38 @@ class ServiceRequestModel {
     required this.serviceCategory,
     required this.title,
     required this.description,
+    this.materialsNeeded = '',
+    this.photos = const [],
+    this.urgency = 'THIS_WEEK',
     required this.displacementMode,
     required this.casablancaDistrict,
-    required this.exactAddress,
+    this.incidentAddress = '',
     required this.latitude,
     required this.longitude,
     required this.status,
     this.delayInfo,
     this.travelOutcome,
+    this.tripEstimate,
     required this.scheduledAt,
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.completedAt,
+    this.closedAt,
     this.latestQuote,
   });
+
+  bool get isClosed => ['CLOSED_BY_CLIENT', 'CANCELLED', 'DISPUTE'].contains(status);
 
   bool get isAddressUnlocked => [
     'ACCEPTED',
     'IN_PROGRESS',
     'COMPLETED_BY_PROVIDER',
     'CLOSED_BY_CLIENT',
-  ].contains(status);
+  ].contains(status) || incidentAddress.isNotEmpty;
+
+  String get exactAddress => incidentAddress;
+
+  String? get closingDate => closedAt ?? completedAt;
 
   factory ServiceRequestModel.fromJson(Map<String, dynamic> json) {
     return ServiceRequestModel(
@@ -490,9 +569,20 @@ class ServiceRequestModel {
       serviceCategory: json['serviceCategory'] ?? '',
       title: json['title'] ?? '',
       description: json['description'] ?? '',
+      materialsNeeded: json['materialsNeeded']?.toString() ?? '',
+      photos:
+          (json['photos'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const [],
+      urgency: json['urgency'] ?? 'THIS_WEEK',
       displacementMode: json['displacementMode'] ?? 'MODE_B_PROVIDER_MOVES',
       casablancaDistrict: json['casablancaDistrict'] ?? '',
-      exactAddress: json['exactAddress'] ?? '[Adresse masquée]',
+      incidentAddress: json['incidentAddress']?.toString() ??
+          (((json['exactAddress']?.toString() ?? '').startsWith('['))
+              ? ''
+              : json['exactAddress']?.toString() ?? ''),
       latitude: (json['latitude'] as num?)?.toDouble() ?? 33.5821,
       longitude: (json['longitude'] as num?)?.toDouble() ?? -7.6366,
       status: json['status'] ?? 'DRAFT_SENT',
@@ -502,7 +592,14 @@ class ServiceRequestModel {
       travelOutcome: json['travelOutcome'] != null
           ? TravelOutcomeModel.fromJson(json['travelOutcome'])
           : null,
+      tripEstimate: json['tripEstimate'] != null
+          ? TripEstimateModel.fromJson(json['tripEstimate'])
+          : null,
       scheduledAt: json['scheduledAt'] ?? '',
+      createdAt: json['createdAt'] ?? '',
+      updatedAt: json['updatedAt'] ?? '',
+      completedAt: json['completedAt'],
+      closedAt: json['closedAt'],
       latestQuote: json['latestQuote'] != null
           ? QuoteModel.fromJson(json['latestQuote'])
           : null,

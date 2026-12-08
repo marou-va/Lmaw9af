@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart'
@@ -19,16 +20,24 @@ class AuthSession {
 class ApiService {
   static const String _tokenKey = 'lmaw9af_jwt_token';
   static const String _serverUrlKey = 'lmaw9af_server_url';
+  static const String _configuredServerOrigin =
+      String.fromEnvironment('API_SERVER_ORIGIN');
 
   // Par défaut : localhost sur Web/Desktop, IP Wi-Fi locale sur mobile réel
   static String get defaultServerOrigin {
+    if (_configuredServerOrigin.isNotEmpty) {
+      return _configuredServerOrigin.replaceAll(RegExp(r'/+$'), '');
+    }
     if (kIsWeb ||
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS ||
         defaultTargetPlatform == TargetPlatform.linux) {
       return 'http://localhost:4000';
     }
-    return 'http://192.168.11.111:4000';
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return 'http://10.0.2.2:4000';
+    }
+    return 'http://192.168.0.107:4000';
   }
 
   static String serverOrigin = defaultServerOrigin;
@@ -63,15 +72,26 @@ class ApiService {
         contentType: MediaType.parse(mimeType),
       ),
     );
-    final streamed = await request.send().timeout(const Duration(seconds: 30));
-    final response = await http.Response.fromStream(streamed);
-    final data = jsonDecode(response.body);
-    if (response.statusCode != 201) {
-      throw Exception(
-        data is Map
-            ? data['error'] ?? 'Échec de l’envoi du fichier'
-            : 'Échec de l’envoi du fichier',
-      );
+    final streamed = await request.send().timeout(const Duration(seconds: 60));
+    final response = await http
+        .Response.fromStream(streamed)
+        .timeout(const Duration(seconds: 30));
+    dynamic data;
+    try {
+      data = jsonDecode(response.body);
+    } catch (_) {
+      data = null;
+    }
+    if (response.statusCode != 201 && response.statusCode != 200) {
+      final errMsg = data is Map
+          ? data['error']?.toString()
+          : (response.body.isNotEmpty
+                ? 'Erreur HTTP ${response.statusCode}'
+                : null);
+      throw Exception(errMsg ?? 'Échec de l’envoi du fichier');
+    }
+    if (data is! Map || data['url'] == null) {
+      throw Exception('Réponse invalide lors du téléversement.');
     }
     return data['url'].toString();
   }
@@ -87,8 +107,21 @@ class ApiService {
   static Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final savedUrl = prefs.getString(_serverUrlKey);
-    if (savedUrl != null && savedUrl.isNotEmpty) {
-      serverOrigin = savedUrl;
+    if (_configuredServerOrigin.isNotEmpty) {
+      serverOrigin = defaultServerOrigin;
+      await prefs.setString(_serverUrlKey, serverOrigin);
+    } else if (savedUrl != null && savedUrl.isNotEmpty) {
+      final wasOldAndroidDefault =
+          defaultTargetPlatform == TargetPlatform.android &&
+          (savedUrl == 'http://192.168.11.111:4000' ||
+              savedUrl == 'http://192.168.1.154:4000' ||
+              savedUrl == 'http://192.168.1.35:4000');
+      if (wasOldAndroidDefault) {
+        serverOrigin = defaultServerOrigin;
+        await prefs.setString(_serverUrlKey, serverOrigin);
+      } else {
+        serverOrigin = savedUrl;
+      }
     }
     authToken = prefs.getString(_tokenKey);
   }
@@ -147,13 +180,21 @@ class ApiService {
     String email,
     String password,
   ) async {
-    final res = await http
-        .post(
-          Uri.parse('$apiBaseUrl/auth/login'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'email': email, 'password': password}),
-        )
-        .timeout(const Duration(seconds: 8));
+    late final http.Response res;
+    try {
+      res = await http
+          .post(
+            Uri.parse('$apiBaseUrl/auth/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'email': email, 'password': password}),
+          )
+          .timeout(const Duration(seconds: 8));
+    } on TimeoutException {
+      throw Exception(
+        'Le serveur API ne répond pas ($serverOrigin). Vérifiez qu’il est '
+        'démarré et que l’adresse Serveur API est correcte.',
+      );
+    }
 
     final data = jsonDecode(res.body);
     if (res.statusCode != 200) {
@@ -336,8 +377,9 @@ class ApiService {
   static Future<List<ProviderProfileModel>> getKnnNearest({
     required double userLat,
     required double userLon,
-    int k = 3,
+    int k = 5,
     String? trade,
+    String? district,
   }) async {
     final params = <String, String>{
       'userLat': userLat.toString(),
@@ -345,6 +387,7 @@ class ApiService {
       'k': k.toString(),
     };
     if (trade != null && trade.isNotEmpty) params['trade'] = trade;
+    if (district != null && district.isNotEmpty) params['district'] = district;
 
     final uri = Uri.parse(
       '$apiBaseUrl/providers/knn',
@@ -382,6 +425,8 @@ class ApiService {
     required double originLon,
     required double destLat,
     required double destLon,
+    String? displacementMode,
+    String? providerId,
   }) async {
     final res = await http
         .post(
@@ -392,11 +437,123 @@ class ApiService {
             'originLon': originLon,
             'destLat': destLat,
             'destLon': destLon,
+            if (displacementMode != null) 'displacementMode': displacementMode,
+            if (providerId != null) 'providerId': providerId,
           }),
         )
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) throw Exception('Erreur estimation trajet');
     return jsonDecode(res.body);
+  }
+
+  static Future<List<Map<String, dynamic>>> searchIncidentAddress(
+    String query,
+  ) async {
+    final uri = Uri.parse('$apiBaseUrl/geo/search-address')
+        .replace(queryParameters: {'q': query});
+    final response = await http
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200) {
+      throw Exception(
+        data is Map
+            ? data['error'] ?? 'Recherche d’adresse indisponible.'
+            : 'Recherche d’adresse indisponible.',
+      );
+    }
+    return (data as List<dynamic>)
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
+  static Future<void> updateProviderLocation({
+    required double latitude,
+    required double longitude,
+  }) async {
+    final response = await http
+        .post(
+          Uri.parse('$apiBaseUrl/providers/location'),
+          headers: _headers,
+          body: jsonEncode({'latitude': latitude, 'longitude': longitude}),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode != 200) {
+      final data = jsonDecode(response.body);
+      throw Exception(data is Map ? data['error'] ?? 'Position artisan non enregistrée.' : 'Position artisan non enregistrée.');
+    }
+  }
+
+  static Future<void> publishTrackingLocation({
+    required String requestId,
+    required String eventType,
+    required double latitude,
+    required double longitude,
+    double? accuracyMeters,
+    DateTime? capturedAt,
+  }) async {
+    final captured = capturedAt ?? DateTime.now();
+    final eventId = '${currentUser?.id ?? 'provider'}_${captured.microsecondsSinceEpoch}';
+    final response = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/locations'),
+          headers: _headers,
+          body: jsonEncode({
+            'eventId': eventId,
+            'eventType': eventType,
+            'latitude': latitude,
+            'longitude': longitude,
+            if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
+            'capturedAt': captured.toUtc().toIso8601String(),
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode != 202) {
+      dynamic data;
+      try {
+        data = jsonDecode(response.body);
+      } catch (_) {
+        data = null;
+      }
+      throw Exception(
+        data is Map
+            ? data['error']?.toString() ?? 'Position GPS non enregistrée.'
+            : 'Position GPS non enregistrée.',
+      );
+    }
+  }
+
+  static Future<({bool trackingAllowed, List<LiveLocationModel> locations})>
+  getRequestTrackingLocations(String requestId) async {
+    final response = await http
+        .get(
+          Uri.parse('$apiBaseUrl/requests/$requestId/locations/latest'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200) {
+      throw Exception(
+        data is Map
+            ? data['error']?.toString() ?? 'Positions GPS indisponibles.'
+            : 'Positions GPS indisponibles.',
+      );
+    }
+    final locations = data['locations'] is List
+        ? (data['locations'] as List<dynamic>)
+              .whereType<Map>()
+              .map(
+                (item) => LiveLocationModel.fromJson(
+                  Map<String, dynamic>.from(item),
+                ),
+              )
+              .toList()
+        : <LiveLocationModel>[];
+    return (
+      trackingAllowed: data['trackingAllowed'] == true,
+      locations: locations,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -407,6 +564,10 @@ class ApiService {
     String? bio,
     List<String>? trades,
     String? casablancaDistrict,
+    double? latitude,
+    double? longitude,
+    String? locationAddress,
+    bool? profileCompleted,
     bool? isAvailable,
     double? indicativeHourlyRate,
     int? experienceYears,
@@ -422,6 +583,10 @@ class ApiService {
             if (trades != null) 'trades': trades,
             if (casablancaDistrict != null)
               'casablancaDistrict': casablancaDistrict,
+            if (latitude != null) 'latitude': latitude,
+            if (longitude != null) 'longitude': longitude,
+            if (locationAddress != null) 'locationAddress': locationAddress,
+            if (profileCompleted != null) 'profileCompleted': profileCompleted,
             if (isAvailable != null) 'isAvailable': isAvailable,
             if (indicativeHourlyRate != null)
               'indicativeHourlyRate': indicativeHourlyRate,
@@ -453,9 +618,16 @@ class ApiService {
             'serviceCategory': serviceCategory,
           }),
         )
-        .timeout(const Duration(seconds: 8));
+        .timeout(const Duration(seconds: 30));
     if (res.statusCode != 201 && res.statusCode != 200) {
-      throw Exception('Erreur ajout portfolio');
+      String message = 'Erreur ajout portfolio (HTTP ${res.statusCode})';
+      try {
+        final err = jsonDecode(res.body);
+        if (err is Map && err['error'] != null) {
+          message = err['error'].toString();
+        }
+      } catch (_) {}
+      throw Exception(message);
     }
     final updated = ProviderProfileModel.fromJson(jsonDecode(res.body));
     currentProviderProfile = updated;
@@ -503,7 +675,9 @@ class ApiService {
     required String serviceCategory,
     required String displacementMode,
     required String casablancaDistrict,
-    required String exactAddress,
+    required String incidentAddress,
+    String materialsNeeded = '',
+    List<String> photos = const [],
     double? latitude,
     double? longitude,
   }) async {
@@ -515,10 +689,12 @@ class ApiService {
             'providerId': providerId,
             'title': title,
             'description': description,
+            'materialsNeeded': materialsNeeded,
             'serviceCategory': serviceCategory,
             'displacementMode': displacementMode,
             'casablancaDistrict': casablancaDistrict,
-            'exactAddress': exactAddress,
+            'incidentAddress': incidentAddress,
+            if (photos.isNotEmpty) 'photos': photos,
             'latitude': ?latitude,
             'longitude': ?longitude,
           }),
@@ -771,8 +947,9 @@ class ApiService {
     final socket = io.io(
       serverOrigin,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
           .setAuth({'token': authToken ?? '', 'requestId': requestId})
+          .enableReconnection()
           .disableAutoConnect()
           .build(),
     );

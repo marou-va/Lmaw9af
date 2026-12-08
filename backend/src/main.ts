@@ -3,7 +3,7 @@ import http from 'http';
 import cors from 'cors';
 import path from 'path';
 import dotenv from 'dotenv';
-import { Server as SocketIOServer, Socket } from 'socket.io';
+import { Server as SocketIOServer } from 'socket.io';
 import { apiRouter } from './controllers/api.controller';
 import { AuthService } from './services/auth.service';
 import { DatabaseService } from './services/database.service';
@@ -15,7 +15,7 @@ dotenv.config();
 
 const app = express();
 const server = http.createServer(app);
-const port = process.env.PORT || 4000;
+const port = Number(process.env.PORT) || 4000;
 
 // Socket.IO pour le temps réel
 const io = new SocketIOServer(server, {
@@ -26,58 +26,11 @@ const io = new SocketIOServer(server, {
 });
 const db = DatabaseService.getInstance();
 const kafka = KafkaService.getInstance();
-type LiveLocation = {
-  userId: string;
-  role: User['role'];
-  latitude: number;
-  longitude: number;
-  updatedAt: string;
-};
-const requestLocations = new Map<string, Map<string, LiveLocation>>();
-const sharingSockets = new Map<string, Set<string>>();
 
 function isRequestParticipant(user: User, request: ServiceRequest): boolean {
   if (user.role === 'CLIENT') return request.clientId === user.id;
   return user.role === 'PROVIDER' &&
     db.findProviderByUserId(user.id)?.id === request.providerId;
-}
-
-function isTrackingAllowed(request: ServiceRequest): boolean {
-  return request.status === 'ACCEPTED' || request.status === 'IN_PROGRESS';
-}
-
-function shareKey(requestId: string, userId: string): string {
-  return `${requestId}:${userId}`;
-}
-
-function getRequestLocations(requestId: string): LiveLocation[] {
-  return Array.from(requestLocations.get(requestId)?.values() ?? []);
-}
-
-function getSharingUserIds(requestId: string): string[] {
-  const prefix = `${requestId}:`;
-  return Array.from(sharingSockets.entries())
-    .filter(([key, socketIds]) => key.startsWith(prefix) && socketIds.size > 0)
-    .map(([key]) => key.slice(prefix.length));
-}
-
-function stopLocationSharing(socket: Socket): void {
-  const { requestId, user } = socket.data as { requestId?: string; user?: User };
-  if (!requestId || !user) return;
-
-  const key = shareKey(requestId, user.id);
-  const activeSockets = sharingSockets.get(key);
-  if (!activeSockets) return;
-  activeSockets.delete(socket.id);
-  if (activeSockets.size > 0) return;
-
-  sharingSockets.delete(key);
-  requestLocations.get(requestId)?.delete(user.id);
-  if (requestLocations.get(requestId)?.size === 0) requestLocations.delete(requestId);
-  io.to(`request_${requestId}`).emit('location_sharing_state', {
-    userId: user.id,
-    sharing: false,
-  });
 }
 
 io.use((socket, next) => {
@@ -121,75 +74,10 @@ app.get('/health', (req, res) => {
   });
 });
 
-// Connexion Socket.IO authentifiée et limitée aux participants de la demande.
+// Socket.IO reste réservé au chat et aux notifications de demande.
 io.on('connection', (socket) => {
-  const { requestId, user } = socket.data as { requestId: string; user: User };
-  const room = `request_${requestId}`;
-  socket.join(room);
-  const request = db.findRequestById(requestId);
-  if (request && isTrackingAllowed(request)) {
-    socket.emit('location_snapshot', {
-      locations: getRequestLocations(requestId),
-      sharingUserIds: getSharingUserIds(requestId),
-    });
-  }
-
-  socket.on('location_share_start', () => {
-    const activeRequest = db.findRequestById(requestId);
-    if (!activeRequest || !isTrackingAllowed(activeRequest)) {
-      socket.emit('location_error', { message: 'Le suivi est disponible uniquement après acceptation du devis.' });
-      return;
-    }
-
-    const key = shareKey(requestId, user.id);
-    const activeSockets = sharingSockets.get(key) ?? new Set<string>();
-    activeSockets.add(socket.id);
-    sharingSockets.set(key, activeSockets);
-    socket.emit('location_snapshot', {
-      locations: getRequestLocations(requestId),
-      sharingUserIds: getSharingUserIds(requestId),
-    });
-    io.to(room).emit('location_sharing_state', { userId: user.id, sharing: true });
-  });
-
-  socket.on('location_update', (payload: { latitude?: unknown; longitude?: unknown }) => {
-    const activeRequest = db.findRequestById(requestId);
-    const key = shareKey(requestId, user.id);
-    if (!activeRequest || !isTrackingAllowed(activeRequest) || !sharingSockets.get(key)?.has(socket.id)) {
-      return;
-    }
-
-    const latitude = Number(payload?.latitude);
-    const longitude = Number(payload?.longitude);
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude) ||
-      latitude < 33.4 ||
-      latitude > 33.8 ||
-      longitude < -7.8 ||
-      longitude > -7.3
-    ) {
-      socket.emit('location_error', { message: 'Coordonnées GPS invalides pour Casablanca.' });
-      return;
-    }
-
-    const location: LiveLocation = {
-      userId: user.id,
-      role: user.role,
-      latitude,
-      longitude,
-      updatedAt: new Date().toISOString(),
-    };
-    const locations = requestLocations.get(requestId) ?? new Map<string, LiveLocation>();
-    locations.set(user.id, location);
-    requestLocations.set(requestId, locations);
-    socket.to(room).emit('live_location_update', location);
-  });
-
-  socket.on('location_share_stop', () => stopLocationSharing(socket));
-  socket.on('disconnect', () => {
-    stopLocationSharing(socket);
-  });
+  const { requestId } = socket.data as { requestId: string; user: User };
+  socket.join(`request_${requestId}`);
 });
 
 // Liaison Kafka -> Socket.IO pour diffusion en direct des messages et devis
@@ -213,21 +101,23 @@ kafka.subscribe('lmaw9af.requests.delay_declared', (event) => {
   io.to(`request_${requestId}`).emit('delay_declared', event.data);
 });
 
-kafka.subscribe('lmaw9af.requests.tracking_ended', (event) => {
-  const { requestId, reason } = event.data;
-  const prefix = `${requestId}:`;
-  for (const key of sharingSockets.keys()) {
-    if (key.startsWith(prefix)) sharingSockets.delete(key);
+kafka.subscribeExternal('lmaw9af.sedona.spatial_analysis', async (event) => {
+  try {
+    await db.saveSpatialAnalysis(event);
+  } catch (error) {
+    console.error('Could not persist Sedona spatial result:', error);
   }
-  requestLocations.delete(requestId);
-  io.to(`request_${requestId}`).emit('location_tracking_ended', { reason });
 });
 
-server.listen(port, () => {
-  console.log(`====================================================`);
-  console.log(`🚀 Serveur Lmaw9af démarré sur http://localhost:${port}`);
-  console.log(`📍 Ville active: Casablanca & ses arrondissements`);
-  console.log(`📡 WebSocket & Kafka Streaming opérationnels`);
-  console.log(`====================================================`);
+db.initialize().then(() => {
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Lmaw9af API running at http://localhost:${port}`);
+    console.log('Casablanca service area active; Kafka reconnects when its profile is enabled.');
+  });
+}).catch((error) => {
+  console.error('Unable to initialize PostgreSQL:', error);
+  process.exit(1);
 });
 
+process.on('SIGINT', () => { void db.close().finally(() => process.exit(0)); });
+process.on('SIGTERM', () => { void db.close().finally(() => process.exit(0)); });
