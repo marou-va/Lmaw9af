@@ -26,6 +26,7 @@ from config import (
     SPARK_MASTER_URL, SPARK_APP_NAME, KAFKA_BROKERS,
     KAFKA_TOPIC_BATCH_RESULTS, JDBC_URL, JDBC_PROPERTIES,
     OUTPUT_DIR, HOTSPOT_THRESHOLD, BUFFER_RADIUS_DEGREES,
+    SPARK_IVY_DIR,
     get_district_polygons_wkt, get_district_centroids_list,
 )
 
@@ -53,10 +54,15 @@ def create_sedona_session() -> SparkSession:
             "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,"
             "org.postgresql:postgresql:42.7.1"
         )
+        .config("spark.jars.ivy", SPARK_IVY_DIR)
         .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
         .config("spark.kryo.registrator", "org.apache.sedona.core.serde.SedonaKryoRegistrator")
-        .config("spark.driver.memory", "2g")
-        .config("spark.executor.memory", "2g")
+        .config("spark.driver.memory", "768m")
+        .config("spark.executor.memory", "768m")
+        .config("spark.driver.cores", "1")
+        .config("spark.executor.cores", "1")
+        .config("spark.executor.instances", "1")
+        .config("spark.sql.shuffle.partitions", "4")
     )
 
     spark = config.getOrCreate()

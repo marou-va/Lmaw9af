@@ -352,6 +352,45 @@ export class DatabaseService {
     );
   }
 
+  async findSpatialAnalysis(requestId: string): Promise<Record<string, any> | null> {
+    if (!this.pool) return null;
+    const { rows } = await this.pool.query(
+      `SELECT s.request_id,s.matched_district_id,d.name_fr AS matched_district_name,
+              s.nearest_providers,s.analyzed_at,
+              COALESCE(h.active_requests_count,0)::integer AS active_requests_count,
+              COALESCE(h.is_hotspot,FALSE) AS is_hotspot,
+              h.analysis_timestamp AS demand_analyzed_at
+       FROM sedona_spatial_results s
+       LEFT JOIN app_districts d ON d.id=s.matched_district_id
+       LEFT JOIN LATERAL (
+         SELECT active_requests_count,is_hotspot,analysis_timestamp
+         FROM sedona_hotspot_events
+         WHERE district_id=s.matched_district_id
+         ORDER BY analysis_timestamp DESC NULLS LAST
+         LIMIT 1
+       ) h ON TRUE
+       WHERE s.request_id=$1`,
+      [requestId],
+    );
+    return rows[0] || null;
+  }
+
+  async findDistrictSpatialInsight(districtId: string): Promise<Record<string, any> | null> {
+    if (!this.pool) return null;
+    const { rows } = await this.pool.query(
+      `SELECT h.district_id,d.name_fr AS district_name,
+              h.active_requests_count::integer AS active_requests_count,
+              h.is_hotspot,h.analysis_timestamp
+       FROM sedona_hotspot_events h
+       LEFT JOIN app_districts d ON d.id=h.district_id
+       WHERE h.district_id=$1
+       ORDER BY h.analysis_timestamp DESC NULLS LAST
+       LIMIT 1`,
+      [districtId],
+    );
+    return rows[0] || null;
+  }
+
   async spatialDistanceKm(lonA: number, latA: number, lonB: number, latB: number): Promise<number | null> {
     if (!this.pool) return null;
     const { rows } = await this.pool.query<{ distance_km: string }>(

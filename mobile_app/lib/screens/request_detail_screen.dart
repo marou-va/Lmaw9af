@@ -42,6 +42,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
   bool _isSharingLocation = false;
   bool _isRecording = false;
   bool _requestDetailsExpanded = false;
+  Map<String, dynamic>? _spatialAnalysis;
+  Timer? _spatialAnalysisPollTimer;
+  int _spatialAnalysisPollAttempts = 0;
+  bool _isLoadingSpatialAnalysis = false;
+  String? _spatialAnalysisError;
 
   bool get isProvider => ApiService.currentUser?.role == UserRole.provider;
   bool get isClient => ApiService.currentUser?.role == UserRole.client;
@@ -164,6 +169,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     _msgController.dispose();
     _scrollController.dispose();
     _audioRecorder.dispose();
+    _spatialAnalysisPollTimer?.cancel();
     super.dispose();
   }
 
@@ -186,6 +192,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
         clientName = detail.clientName;
         isLoading = false;
       });
+      _startSpatialAnalysisPolling();
       if (req.tripEstimate == null && provider != null) {
         try {
           final est = await ApiService.estimateTrip(
@@ -205,6 +212,40 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
       }
     } catch (e) {
       if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  void _startSpatialAnalysisPolling() {
+    _spatialAnalysisPollTimer?.cancel();
+    _spatialAnalysisPollAttempts = 0;
+    unawaited(_loadSpatialAnalysis());
+    _spatialAnalysisPollTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
+      if (_spatialAnalysis != null || _spatialAnalysisPollAttempts >= 24) {
+        timer.cancel();
+        return;
+      }
+      _spatialAnalysisPollAttempts++;
+      unawaited(_loadSpatialAnalysis());
+    });
+  }
+
+  Future<void> _loadSpatialAnalysis() async {
+    if (_isLoadingSpatialAnalysis || _spatialAnalysis != null) return;
+    _isLoadingSpatialAnalysis = true;
+    try {
+      final analysis = await ApiService.getRequestSpatialAnalysis(req.id);
+      if (!mounted) return;
+      if (analysis != null) _spatialAnalysisPollTimer?.cancel();
+      setState(() {
+        _spatialAnalysis = analysis;
+        _spatialAnalysisError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      _spatialAnalysisPollTimer?.cancel();
+      setState(() => _spatialAnalysisError = error.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _isLoadingSpatialAnalysis = false;
     }
   }
 
@@ -1672,6 +1713,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                             const SizedBox(height: 14),
                           ],
 
+                          if (isClient || isProvider) ...[
+                            _buildSpatialAnalysisCard(),
+                            const SizedBox(height: 14),
+                          ],
+
                           // CARTE DU DEVIS + JUSTIFICATION DES ACHATS
                           if (latestQuote != null) ...[
                             Container(
@@ -2478,6 +2524,154 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSpatialAnalysisCard() {
+    final analysis = _spatialAnalysis;
+    final district = analysis?['matched_district_name']?.toString() ?? req.casablancaDistrict;
+    final requestCount = int.tryParse('${analysis?['active_requests_count'] ?? 0}') ?? 0;
+    final nearest = (analysis?['nearest_providers'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+    Map<String, dynamic>? assignedProvider;
+    for (final provider in nearest) {
+      if (provider['provider_id']?.toString() == req.providerId) {
+        assignedProvider = provider;
+        break;
+      }
+    }
+    final isArabic = AppI18n.isArabic;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.emerald.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.travel_explore, color: AppColors.emerald, size: 19),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  isArabic ? 'التحليل الجغرافي' : 'Analyse géographique Sedona',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: isArabic ? 'تحديث' : 'Actualiser',
+                onPressed: _loadSpatialAnalysis,
+                icon: const Icon(Icons.refresh, size: 18),
+              ),
+            ],
+          ),
+          if (analysis == null) ...[
+            Row(
+              children: [
+                if (_spatialAnalysisError == null)
+                  const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  const Icon(Icons.info_outline, size: 16, color: AppColors.slate500),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _spatialAnalysisError ??
+                        (isArabic
+                            ? 'يجري تحليل الحي والطلب.'
+                            : 'Analyse du quartier et des demandes en cours.'),
+                    style: const TextStyle(color: AppColors.slate600, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            Text(
+              isArabic ? 'الحي: $district' : 'Quartier détecté : $district',
+              style: const TextStyle(color: AppColors.slate700, fontSize: 12),
+            ),
+            const SizedBox(height: 5),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: Icon(
+                    analysis['is_hotspot'] == true ? Icons.local_fire_department : Icons.location_city,
+                    size: 16,
+                    color: analysis['is_hotspot'] == true ? Colors.deepOrange : AppColors.emerald,
+                  ),
+                  label: Text(
+                    isArabic
+                        ? '$requestCount طلب نشط في الحي'
+                        : '$requestCount demande(s) active(s) dans le quartier',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  backgroundColor: analysis['is_hotspot'] == true
+                      ? const Color(0xFFFFF1E8)
+                      : AppColors.emeraldBg,
+                  side: BorderSide.none,
+                ),
+                if (analysis['is_hotspot'] == true)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(isArabic ? 'طلب قوي' : 'Forte demande', style: const TextStyle(fontSize: 11)),
+                    backgroundColor: const Color(0xFFFFF1E8),
+                    side: BorderSide.none,
+                  ),
+              ],
+            ),
+            if (isClient && nearest.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                isArabic ? 'أقرب الحرفيين حسب سيدونا:' : 'Artisans proches repérés par Sedona :',
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 11),
+              ),
+              const SizedBox(height: 3),
+              ...nearest.take(3).map((item) {
+                final meters = (item['distance_meters'] as num?)?.toDouble();
+                final name = item['provider_name']?.toString() ?? 'Artisan';
+                final rank = item['knn_rank']?.toString() ?? '';
+                return Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    '$rank. $name${meters == null ? '' : ' • ${(meters / 1000).toStringAsFixed(2)} km'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppColors.slate600, fontSize: 11),
+                  ),
+                );
+              }),
+            ],
+            if (isProvider)
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(
+                  assignedProvider == null
+                      ? (isArabic
+                          ? 'لم يظهر ملفك ضمن أقرب 3 حرفيين متاحين لهذا الموقع.'
+                          : 'Votre profil ne figure pas parmi les 3 artisans disponibles les plus proches.')
+                      : (isArabic
+                          ? 'ترتيبك في الموقع: #${assignedProvider['knn_rank']}'
+                          : 'Votre rang pour ce lieu : #${assignedProvider['knn_rank']}'),
+                  style: const TextStyle(color: AppColors.slate600, fontSize: 11),
+                ),
+              ),
+          ],
+        ],
       ),
     );
   }

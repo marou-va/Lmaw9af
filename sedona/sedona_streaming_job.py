@@ -8,7 +8,9 @@
 import json
 import os
 import logging
+import time
 from datetime import datetime
+from typing import Optional
 
 from pyspark.sql import SparkSession, DataFrame
 from pyspark.sql import functions as F
@@ -18,12 +20,15 @@ from pyspark.sql.types import (
 )
 
 from sedona.spark import SedonaContext
+from kafka.admin import KafkaAdminClient, NewTopic
+from kafka.errors import TopicAlreadyExistsError
 
 from config import (
     SPARK_MASTER_URL, SPARK_APP_NAME, KAFKA_BROKERS,
     KAFKA_TOPICS_INPUT, KAFKA_TOPIC_SPATIAL_ANALYSIS,
     JDBC_URL, JDBC_PROPERTIES,
     STREAMING_TRIGGER_INTERVAL, STREAMING_CHECKPOINT_DIR,
+    SPARK_IVY_DIR,
     KNN_K, HOTSPOT_THRESHOLD, BUFFER_RADIUS_DEGREES,
     get_district_polygons_wkt, get_district_centroids_list,
 )
@@ -72,12 +77,18 @@ def create_sedona_session() -> SparkSession:
             "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,"
             "org.postgresql:postgresql:42.7.1"
         )
+        # Docker runs as the non-root Spark user; keep Ivy's writable cache on the output volume.
+        .config("spark.jars.ivy", SPARK_IVY_DIR)
         # Sérialisation Kryo pour de meilleures performances
         .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
         .config("spark.kryo.registrator", "org.apache.sedona.core.serde.SedonaKryoRegistrator")
         # Configuration mémoire pour le traitement spatial
-        .config("spark.driver.memory", "1g")
-        .config("spark.executor.memory", "1g")
+        .config("spark.driver.memory", "768m")
+        .config("spark.executor.memory", "768m")
+        .config("spark.driver.cores", "1")
+        .config("spark.executor.cores", "1")
+        .config("spark.executor.instances", "1")
+        .config("spark.sql.shuffle.partitions", "4")
         # Répertoire de checkpoint pour le streaming structuré
         .config("spark.sql.streaming.checkpointLocation", STREAMING_CHECKPOINT_DIR)
     )
@@ -89,6 +100,41 @@ def create_sedona_session() -> SparkSession:
     logger.info("SedonaContext initialisé avec succès — fonctions spatiales disponibles.")
 
     return sedona
+
+
+def ensure_kafka_topics() -> None:
+    """Crée les topics consommés/publiés avant l'abonnement Spark Streaming."""
+    topic_names = set(KAFKA_TOPICS_INPUT + [KAFKA_TOPIC_SPATIAL_ANALYSIS])
+    last_error = None
+    for attempt in range(12):
+        admin = None
+        try:
+            admin = KafkaAdminClient(
+                bootstrap_servers=KAFKA_BROKERS,
+                client_id="lmaw9af-sedona-topic-init",
+                request_timeout_ms=10000,
+            )
+            try:
+                admin.create_topics(
+                    new_topics=[
+                        NewTopic(name=name, num_partitions=1, replication_factor=1)
+                        for name in sorted(topic_names)
+                    ],
+                    validate_only=False,
+                )
+            except TopicAlreadyExistsError:
+                # Kafka may report existing topics together with newly created ones.
+                pass
+            logger.info("Topics Kafka vérifiés/créés : %s", sorted(topic_names))
+            return
+        except Exception as error:
+            last_error = error
+            logger.warning("Kafka indisponible pour créer les topics (%s/12) : %s", attempt + 1, error)
+            time.sleep(5)
+        finally:
+            if admin is not None:
+                admin.close()
+    raise RuntimeError("Impossible de préparer les topics Kafka") from last_error
 
 
 def register_district_polygons(spark: SparkSession) -> None:
@@ -138,6 +184,7 @@ def load_providers_from_db(spark: SparkSession) -> DataFrame:
         p.id AS provider_id,
         p.public_name,
         p.district_id,
+        p.trades::text AS trades_json,
         p.average_rating,
         p.reviews_count,
         p.indicative_hourly_rate,
@@ -168,6 +215,25 @@ def load_providers_from_db(spark: SparkSession) -> DataFrame:
     logger.info(f"  → {count} prestataires chargés avec géométries Sedona.")
 
     return providers_df
+
+
+def load_active_requests_from_db(spark: SparkSession) -> DataFrame:
+    """Load current active requests so each hotspot snapshot reflects live demand."""
+    requests_query = """
+    (SELECT id AS request_id,district_id,status,
+            ST_X(client_geom) AS longitude,ST_Y(client_geom) AS latitude
+     FROM app_service_requests
+     WHERE status IN ('DRAFT_SENT','DISCUSSION','QUOTE_OFFERED','ACCEPTED','IN_PROGRESS')
+    ) AS active_requests_subquery
+    """
+    requests_df = spark.read.jdbc(url=JDBC_URL, table=requests_query, properties=JDBC_PROPERTIES)
+    requests_df = requests_df.withColumn(
+        "request_point",
+        F.expr("ST_Point(longitude, latitude)"),
+    )
+    requests_df.createOrReplaceTempView("active_requests_sedona")
+    logger.info("  → %s demandes actives chargées pour l'analyse des zones de demande.", requests_df.count())
+    return requests_df
 
 
 def create_kafka_stream(spark: SparkSession) -> DataFrame:
@@ -218,6 +284,46 @@ def create_kafka_stream(spark: SparkSession) -> DataFrame:
     return parsed_stream
 
 
+def build_hotspot_snapshot(spark: SparkSession) -> DataFrame:
+    """Count current open requests by Sedona district geometry."""
+    return spark.sql(f"""
+        SELECT
+            d.district_id,
+            d.name_fr AS district_name,
+            d.zone,
+            d.longitude AS centroid_lon,
+            d.latitude AS centroid_lat,
+            COUNT(r.request_id) AS active_requests_count,
+            COUNT(r.request_id) >= {HOTSPOT_THRESHOLD} AS is_hotspot,
+            current_timestamp() AS analysis_timestamp
+        FROM casablanca_districts_sedona d
+        LEFT JOIN active_requests_sedona r
+          ON ST_Contains(d.polygon_geom, r.request_point)
+        GROUP BY d.district_id,d.name_fr,d.zone,d.longitude,d.latitude
+        ORDER BY active_requests_count DESC
+    """)
+
+
+def persist_hotspot_snapshot(
+    spark: SparkSession,
+    batch_id: str,
+    hotspot_df: Optional[DataFrame] = None,
+) -> DataFrame:
+    """Persist one current-demand snapshot so the API can serve client/provider insights."""
+    hotspot_df = hotspot_df if hotspot_df is not None else build_hotspot_snapshot(spark)
+    (
+        hotspot_df
+        .withColumn("batch_id", F.lit(batch_id))
+        .write.jdbc(
+            url=JDBC_URL,
+            table="sedona_hotspot_events",
+            mode="append",
+            properties=JDBC_PROPERTIES,
+        )
+    )
+    return hotspot_df
+
+
 def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
     """
     Fonction de traitement pour chaque micro-batch du streaming structuré.
@@ -233,6 +339,10 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
     logger.info(f"=== Traitement du micro-batch #{batch_id} ({batch_df.count()} événements) ===")
 
     spark = batch_df.sparkSession
+
+    # Refresh both database snapshots on each non-empty micro-batch.
+    load_providers_from_db(spark)
+    load_active_requests_from_db(spark)
 
     # Enregistrer le batch en vue temporaire pour les requêtes SQL Sedona
     batch_df.createOrReplaceTempView("current_batch")
@@ -284,11 +394,18 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
             ) AS distance_meters,
             ROW_NUMBER() OVER (
                 PARTITION BY b.request_id
-                ORDER BY ST_Distance(b.request_point, p.provider_point) ASC
+                ORDER BY ST_Distance(
+                    ST_Transform(b.request_point, 'EPSG:4326', 'EPSG:3857'),
+                    ST_Transform(p.provider_point, 'EPSG:4326', 'EPSG:3857')
+                ) ASC
             ) AS knn_rank
         FROM batch_with_districts b
         CROSS JOIN providers_sedona p
         WHERE b.event_type = 'request_created'
+          AND (
+            b.category_id IS NULL OR b.category_id = '' OR
+            LOWER(p.trades_json) LIKE CONCAT('%', LOWER(b.category_id), '%')
+          )
     """)
 
     # Filtrer pour garder uniquement les K plus proches
@@ -302,25 +419,7 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
     # -------------------------------------------------------------------------
     logger.info(f"  [3/4] Détection de hotspots (seuil = {HOTSPOT_THRESHOLD} demandes)...")
 
-    hotspot_df = spark.sql(f"""
-        SELECT
-            d.district_id,
-            d.name_fr AS district_name,
-            d.zone,
-            d.longitude AS centroid_lon,
-            d.latitude AS centroid_lat,
-            COUNT(b.request_id) AS active_requests_count,
-            CASE
-                WHEN COUNT(b.request_id) >= {HOTSPOT_THRESHOLD} THEN true
-                ELSE false
-            END AS is_hotspot,
-            current_timestamp() AS analysis_timestamp
-        FROM casablanca_districts_sedona d
-        LEFT JOIN batch_with_districts b
-        ON d.district_id = b.matched_district_id
-        GROUP BY d.district_id, d.name_fr, d.zone, d.longitude, d.latitude
-        ORDER BY active_requests_count DESC
-    """)
+    hotspot_df = build_hotspot_snapshot(spark)
 
     hotspot_df.createOrReplaceTempView("hotspot_analysis")
 
@@ -382,17 +481,7 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
 
     # 4b. Écriture des hotspots dans PostgreSQL/PostGIS
     try:
-        (
-            hotspot_df
-            .withColumn("batch_id", F.lit(batch_id))
-            .write
-            .jdbc(
-                url=JDBC_URL,
-                table="sedona_hotspot_events",
-                mode="append",
-                properties=JDBC_PROPERTIES,
-            )
-        )
+        persist_hotspot_snapshot(spark, str(batch_id), hotspot_df)
         logger.info("    → Hotspots écrits dans le staging PostGIS via JDBC")
     except Exception as e:
         logger.error(f"    ✗ Erreur d'écriture PostgreSQL hotspots : {e}")
@@ -439,6 +528,9 @@ def main():
     logger.info("LMAW9AF (الموقف) — Démarrage du Job de Streaming Spatial Apache Sedona")
     logger.info("=" * 70)
 
+    # Spark Structured Streaming échoue si un seul topic abonné n'existe pas.
+    ensure_kafka_topics()
+
     # 1. Création de la session Sedona
     spark = create_sedona_session()
 
@@ -447,6 +539,12 @@ def main():
 
     # 3. Chargement des prestataires depuis PostGIS
     load_providers_from_db(spark)
+    load_active_requests_from_db(spark)
+    try:
+        persist_hotspot_snapshot(spark, "startup")
+        logger.info("Snapshot initial de la demande Sedona enregistré.")
+    except Exception as e:
+        logger.error("Impossible d'enregistrer le snapshot spatial initial : %s", e)
 
     # 4. Création du flux Kafka Structured Streaming
     kafka_stream = create_kafka_stream(spark)

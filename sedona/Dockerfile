@@ -36,8 +36,10 @@ COPY requirements.txt /app/
 RUN pip3 install --no-cache-dir -r requirements.txt
 
 # Création du dossier pour les sorties et checkpoints
-RUN mkdir -p /app/output /app/output/checkpoints && \
-    chmod -R 777 /app/output
+RUN mkdir -p /app/output /app/output/checkpoints /tmp/spark-local /tmp/spark-ivy && \
+    chmod -R 777 /app/output /tmp/spark-local /tmp/spark-ivy
+
+ENV SPARK_LOCAL_DIRS=/tmp/spark-local
 
 # Copie du code applicatif Sedona
 COPY config.py /app/

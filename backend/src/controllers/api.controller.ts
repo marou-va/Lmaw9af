@@ -781,6 +781,11 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
     requestId: newRequest.id,
     clientId: newRequest.clientId,
     providerId: newRequest.providerId,
+    serviceCategory: newRequest.serviceCategory,
+    casablancaDistrict: newRequest.casablancaDistrict,
+    latitude: newRequest.latitude,
+    longitude: newRequest.longitude,
+    status: newRequest.status,
     displacementMode: newRequest.displacementMode
   });
 
@@ -849,6 +854,44 @@ apiRouter.get('/requests/:id', authMiddleware, async (req: AuthenticatedRequest,
     tripEstimate,
     messages
   });
+});
+
+apiRouter.get('/requests/:id/spatial-analysis', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+  const request = db.findRequestById(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(req.user!, request)) {
+    return res.status(403).json({ error: 'Accès à cette analyse refusé.' });
+  }
+  if (!db.isPostgresEnabled()) {
+    return res.status(503).json({ error: 'Les analyses Sedona nécessitent PostgreSQL/PostGIS.' });
+  }
+
+  try {
+    const analysis = await db.findSpatialAnalysis(request.id);
+    if (!analysis) return res.status(202).json({ status: 'PROCESSING' });
+    res.json({ status: 'READY', ...analysis });
+  } catch (error) {
+    console.error('Could not load request spatial analysis:', error);
+    res.status(500).json({ error: 'Impossible de charger l’analyse géographique.' });
+  }
+});
+
+apiRouter.get('/providers/me/spatial-insights', authMiddleware, roleGuard(['PROVIDER']), async (req: AuthenticatedRequest, res: Response) => {
+  if (!db.isPostgresEnabled()) {
+    return res.status(503).json({ error: 'Les analyses Sedona nécessitent PostgreSQL/PostGIS.' });
+  }
+  const provider = db.findProviderByUserId(req.user!.id);
+  if (!provider) return res.status(404).json({ error: 'Profil artisan introuvable.' });
+
+  const districtId = GeoService.getDistrictById(provider.casablancaDistrict)?.id || provider.casablancaDistrict;
+  try {
+    const insight = await db.findDistrictSpatialInsight(districtId);
+    if (!insight) return res.status(202).json({ status: 'PROCESSING', districtId, districtName: provider.casablancaDistrict });
+    res.json({ status: 'READY', ...insight });
+  } catch (error) {
+    console.error('Could not load provider spatial insight:', error);
+    res.status(500).json({ error: 'Impossible de charger l’analyse du secteur.' });
+  }
 });
 
 // -----------------------------------------------------------------------------
@@ -1044,7 +1087,14 @@ apiRouter.post('/requests/:id/quotes/accept', authMiddleware, roleGuard(['CLIENT
   kafka.publishEvent('lmaw9af.quotes.accepted', {
     requestId: request.id,
     quoteId: acceptedQuote.id,
-    totalAmount: acceptedQuote.totalPrice
+    totalAmount: acceptedQuote.totalPrice,
+    clientId: request.clientId,
+    providerId: request.providerId,
+    serviceCategory: request.serviceCategory,
+    casablancaDistrict: request.casablancaDistrict,
+    latitude: request.latitude,
+    longitude: request.longitude,
+    status: updatedReq.status
   });
 
   res.json({
@@ -1120,7 +1170,16 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
       completedAt: closedTimestamp,
       closedAt: closedTimestamp
     });
-    kafka.publishEvent('lmaw9af.requests.closed', { requestId: request.id, clientId: user.id });
+    kafka.publishEvent('lmaw9af.requests.closed', {
+      requestId: request.id,
+      clientId: user.id,
+      providerId: request.providerId,
+      serviceCategory: request.serviceCategory,
+      casablancaDistrict: request.casablancaDistrict,
+      latitude: request.latitude,
+      longitude: request.longitude,
+      status: 'CLOSED_BY_CLIENT'
+    });
   } else if (newStatus === 'DISPUTE') {
     if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
       return res.status(400).json({ error: 'Seuls les participants peuvent signaler un litige.' });

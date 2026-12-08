@@ -14,8 +14,11 @@ class ArtisanWorkspaceScreen extends StatefulWidget {
 
 class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
   List<ServiceRequestModel> _requests = [];
+  Map<String, dynamic>? _spatialInsights;
   bool _loadingRequests = true;
+  bool _loadingSpatialInsights = true;
   String? _loadError;
+  String? _spatialInsightsError;
   int _selectedFilter = 0;
 
   List<ServiceRequestModel> get _visibleRequests => switch (_selectedFilter) {
@@ -61,6 +64,11 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
   void initState() {
     super.initState();
     _loadRequests();
+    _loadSpatialInsights();
+  }
+
+  Future<void> _refreshWorkspace() async {
+    await Future.wait([_loadRequests(), _loadSpatialInsights()]);
   }
 
   Future<void> _loadRequests() async {
@@ -81,6 +89,103 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
     }
   }
 
+  Future<void> _loadSpatialInsights() async {
+    try {
+      final insights = await ApiService.getProviderSpatialInsights();
+      if (!mounted) return;
+      setState(() {
+        _spatialInsights = insights;
+        _spatialInsightsError = null;
+        _loadingSpatialInsights = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _spatialInsightsError = e.toString().replaceFirst('Exception: ', '');
+        _loadingSpatialInsights = false;
+      });
+    }
+  }
+
+  Widget _buildSpatialInsightsCard() {
+    final insights = _spatialInsights;
+    final count = int.tryParse('${insights?['active_requests_count'] ?? 0}') ?? 0;
+    final isHotspot = insights?['is_hotspot'] == true;
+    final district = insights?['district_name']?.toString() ??
+        ApiService.currentProviderProfile?.casablancaDistrict ?? 'Casablanca';
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.emerald.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.insights, color: AppColors.emerald, size: 20),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Demande dans votre secteur',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Actualiser',
+                onPressed: _loadSpatialInsights,
+                icon: const Icon(Icons.refresh, size: 18),
+              ),
+            ],
+          ),
+          Text('Casablanca • $district', style: const TextStyle(color: AppColors.slate500, fontSize: 11)),
+          const SizedBox(height: 8),
+          if (_loadingSpatialInsights)
+            const LinearProgressIndicator(minHeight: 2)
+          else if (_spatialInsightsError != null)
+            Text(_spatialInsightsError!, style: const TextStyle(color: AppColors.slate500, fontSize: 12))
+          else if (insights == null)
+            const Text(
+              'Sedona prépare la première analyse de ce quartier. Elle apparaîtra après le prochain traitement des demandes.',
+              style: TextStyle(color: AppColors.slate600, fontSize: 12),
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '$count demande(s) active(s) dans le quartier',
+                    style: const TextStyle(color: AppColors.slate700, fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: isHotspot ? const Color(0xFFFFF1E8) : AppColors.emeraldBg,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    isHotspot ? 'Forte demande' : 'Activité normale',
+                    style: TextStyle(
+                      color: isHotspot ? Colors.deepOrange : AppColors.emerald,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = ApiService.currentProviderProfile;
@@ -99,12 +204,12 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
           actions: [
             IconButton(
               icon: const Icon(Icons.refresh, color: AppColors.emerald),
-              onPressed: _loadRequests,
+            onPressed: _refreshWorkspace,
             ),
           ],
         ),
         body: RefreshIndicator(
-          onRefresh: _loadRequests,
+          onRefresh: _refreshWorkspace,
           color: AppColors.emerald,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -165,6 +270,8 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                 ),
               ),
               const SizedBox(height: 20),
+
+              _buildSpatialInsightsCard(),
 
               const Text(
                 'Demandes d\'intervention reçues',

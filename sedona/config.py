@@ -66,6 +66,7 @@ SPARK_APP_NAME = "LMAW9AF-Sedona-Spatial-Analytics"
 # Paramètres du streaming structuré (micro-batch)
 STREAMING_TRIGGER_INTERVAL = "30 seconds"  # Intervalle de déclenchement du micro-batch
 STREAMING_CHECKPOINT_DIR = os.environ.get("STREAMING_CHECKPOINT_DIR", "/app/output/checkpoints")
+SPARK_IVY_DIR = os.environ.get("SPARK_IVY_DIR", "/tmp/spark-ivy")
 
 # Paramètres d'analyse spatiale
 KNN_K = 3                  # Nombre de prestataires les plus proches à trouver

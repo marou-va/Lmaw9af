@@ -697,6 +697,38 @@ class ApiService {
     );
   }
 
+  static Future<Map<String, dynamic>?> getRequestSpatialAnalysis(
+    String requestId,
+  ) async {
+    final res = await http
+        .get(
+          Uri.parse('$apiBaseUrl/requests/$requestId/spatial-analysis'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode == 202) return null;
+    if (res.statusCode != 200) {
+      final data = jsonDecode(res.body);
+      throw Exception(data is Map ? data['error'] ?? 'Analyse spatiale indisponible' : 'Analyse spatiale indisponible');
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body));
+  }
+
+  static Future<Map<String, dynamic>?> getProviderSpatialInsights() async {
+    final res = await http
+        .get(
+          Uri.parse('$apiBaseUrl/providers/me/spatial-insights'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode == 202) return null;
+    if (res.statusCode != 200) {
+      final data = jsonDecode(res.body);
+      throw Exception(data is Map ? data['error'] ?? 'Analyse du secteur indisponible' : 'Analyse du secteur indisponible');
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body));
+  }
+
   static Future<QuoteModel> submitQuote({
     required String requestId,
     required double laborPrice,
