@@ -428,7 +428,7 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                                               ),
                                             ),
                                             Text(
-                                              '${kp.casablancaDistrict} • ${kp.distanceKm ?? '?'} km',
+                                              '${kp.casablancaDistrict} • ${kp.distanceKm?.toStringAsFixed(2) ?? '?'} km',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
@@ -586,7 +586,7 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                           if (p.distanceKm != null) ...[
                             const SizedBox(width: 4),
                             Text(
-                              '• ${p.distanceKm} km',
+                              '• ${p.distanceKm!.toStringAsFixed(2)} km',
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12,
