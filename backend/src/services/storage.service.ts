@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 
 export class StorageService {
   private static uploadDir = path.join(process.cwd(), 'uploads');
@@ -34,6 +35,25 @@ export class StorageService {
       : `/uploads/${filename}`;
 
     return { fileUrl, filename };
+  }
+
+  static async uploadImage(buffer: Buffer, originalName: string, isPrivateCin = false): Promise<{ fileUrl: string; filename: string }> {
+    if (isPrivateCin || !process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+      return this.saveFile(buffer, originalName, isPrivateCin);
+    }
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const folder = process.env.CLOUDINARY_FOLDER || 'lmaw9af';
+    const signature = crypto.createHash('sha1').update(`folder=${folder}&timestamp=${timestamp}${process.env.CLOUDINARY_API_SECRET}`).digest('hex');
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(buffer)]), path.basename(originalName));
+    form.append('api_key', process.env.CLOUDINARY_API_KEY);
+    form.append('timestamp', timestamp);
+    form.append('folder', folder);
+    form.append('signature', signature);
+    const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(process.env.CLOUDINARY_CLOUD_NAME)}/auto/upload`, { method: 'POST', body: form });
+    if (!response.ok) throw new Error('Cloudinary image upload failed.');
+    const result = await response.json() as { secure_url: string; public_id: string };
+    return { fileUrl: result.secure_url, filename: result.public_id };
   }
 
   /**

@@ -22,6 +22,18 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isProvider = ApiService.currentUser?.role == UserRole.provider;
+    final providerProfile = ApiService.currentProviderProfile;
+    if (isProvider && providerProfile != null && !providerProfile.profileCompleted) {
+      return Directionality(
+        textDirection: AppI18n.textDirection,
+        child: ProviderProfileScreen(
+          isInitialCompletion: true,
+          onProfileCompleted: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
     final screens = isProvider
         ? const <Widget>[ArtisanWorkspaceScreen(), ProviderProfileScreen()]
         : const <Widget>[ClientExploreScreen(), ClientRequestsScreen(), AccountScreen()];

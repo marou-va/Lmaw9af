@@ -1,4 +1,6 @@
 import bcrypt from 'bcrypt';
+import { Pool } from 'pg';
+import { GeoService } from './geo.service';
 import { 
   User, 
   ProviderProfile, 
@@ -21,6 +23,14 @@ export class DatabaseService {
   private reviews: Map<string, Review> = new Map();
   private auditLogs: AdminAuditLog[] = [];
   private categories: ServiceCategory[] = [];
+  private providerLocations = new Map<string, {
+    latitude: number;
+    longitude: number;
+    capturedAt: string;
+  }>();
+  private pool?: Pool;
+  private persistTimer?: NodeJS.Timeout;
+  private persistQueue: Promise<void> = Promise.resolve();
 
   private constructor() {
     this.seedCategories();
@@ -32,6 +42,198 @@ export class DatabaseService {
       DatabaseService.instance = new DatabaseService();
     }
     return DatabaseService.instance;
+  }
+
+  isPostgresEnabled(): boolean { return Boolean(this.pool); }
+
+  /** Connects to PostgreSQL when DATABASE_URL is configured and restores all business records. */
+  async initialize(): Promise<void> {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      console.warn('DATABASE_URL absent : stockage mémoire actif (non persistant).');
+      return;
+    }
+    this.pool = new Pool({ connectionString, max: 10, connectionTimeoutMillis: 5000 });
+    let connected = false;
+    for (let attempt = 1; attempt <= 30; attempt++) {
+      try { await this.pool.query('SELECT 1'); connected = true; break; }
+      catch (error) {
+        if (attempt === 30) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+    if (!connected) throw new Error('PostgreSQL connection could not be established.');
+    const counts = await this.pool.query<{ users_count: string; request_count: string }>(
+      'SELECT (SELECT count(*) FROM app_users) AS users_count, (SELECT count(*) FROM app_service_requests) AS request_count',
+    );
+    const persistedCount = Number(counts.rows[0]?.users_count || 0) + Number(counts.rows[0]?.request_count || 0);
+    if (persistedCount > 0) {
+      await this.restoreRelationalState();
+      console.log('PostGIS connecté : données relationnelles restaurées.');
+    } else {
+      // One-time compatibility import from the previous JSONB snapshot table.
+      const legacyExists = await this.pool.query("SELECT to_regclass('public.app_entities') AS table_name");
+      const legacy = legacyExists.rows[0].table_name
+        ? await this.pool.query<{ entity_type: string; entity_id: string; payload: any }>('SELECT entity_type,entity_id,payload FROM app_entities')
+        : { rows: [] as Array<{ entity_type: string; entity_id: string; payload: any }> };
+      for (const row of legacy.rows) this.restoreEntity(row.entity_type, row.entity_id, row.payload);
+      if (legacy.rows.length) this.reconcileLegacyReviews();
+      await this.persistNow();
+      console.log(legacy.rows.length
+        ? `PostGIS connecté : ${legacy.rows.length} enregistrements migrés vers les tables métier.`
+        : 'PostGIS connecté : données de démonstration initialisées dans les tables métier.');
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+      this.persistQueue = this.persistQueue.then(() => this.persistNow());
+    }
+    await this.persistQueue;
+    await this.pool?.end();
+  }
+
+  private restoreEntity(type: string, id: string, payload: any): void {
+    if (type === 'users') this.users.set(id, payload);
+    else if (type === 'providers') this.providers.set(id, payload);
+    else if (type === 'requests') this.requests.set(id, payload);
+    else if (type === 'quotes') this.quotes.set(id, payload);
+    else if (type === 'messages') this.messages.set(id, payload);
+    else if (type === 'reviews') this.reviews.set(id, payload);
+    else if (type === 'auditLogs') this.auditLogs.push(payload);
+  }
+
+  private reconcileLegacyReviews(): void {
+    for (const review of this.reviews.values()) {
+      if (this.requests.has(review.requestId)) continue;
+      const matchingClosedRequest = Array.from(this.requests.values())
+        .filter(request => request.clientId === review.clientId && request.providerId === review.providerId && request.status === 'CLOSED_BY_CLIENT')
+        .sort((a,b) => (b.closedAt || b.updatedAt).localeCompare(a.closedAt || a.updatedAt))[0];
+      if (matchingClosedRequest) review.requestId = matchingClosedRequest.id;
+      else this.reviews.delete(review.id);
+    }
+  }
+
+  private async restoreRelationalState(): Promise<void> {
+    if (!this.pool) return;
+    this.users.clear(); this.providers.clear(); this.requests.clear(); this.quotes.clear();
+    this.messages.clear(); this.reviews.clear(); this.auditLogs = [];
+    const tables = [
+      ['users', 'app_users'], ['providers', 'app_providers'],
+      ['requests', 'app_service_requests'], ['quotes', 'app_quotes'],
+      ['messages', 'app_messages'], ['reviews', 'app_reviews'], ['auditLogs', 'app_audit_logs'],
+    ] as const;
+    for (const [type, table] of tables) {
+      const { rows } = await this.pool.query<{ id: string; record_json: any }>(`SELECT id,record_json FROM ${table}`);
+      for (const row of rows) this.restoreEntity(type, row.id, row.record_json);
+    }
+  }
+
+  private schedulePersist(): void {
+    if (!this.pool) return;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistQueue = this.persistQueue.then(() => this.persistNow()).catch((error) => {
+        console.error('PostgreSQL save failed:', error);
+      });
+    }, 100);
+  }
+
+  private async persistNow(): Promise<void> {
+    if (!this.pool) return;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const category of this.categories) {
+        await client.query(
+          `INSERT INTO app_categories(id,name_fr,name_ar,predefined_needs) VALUES($1,$2,$3,$4::jsonb)
+           ON CONFLICT(id) DO UPDATE SET name_fr=EXCLUDED.name_fr,name_ar=EXCLUDED.name_ar,predefined_needs=EXCLUDED.predefined_needs`,
+          [category.id, category.nameFr, category.nameAr, JSON.stringify(category.predefinedNeeds)],
+        );
+      }
+      for (const user of this.users.values()) {
+        await client.query(
+          `INSERT INTO app_users(id,email,password_hash,google_id,full_name,phone,avatar_url,role,status,preferred_language,created_at,updated_at,record_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
+           ON CONFLICT(id) DO UPDATE SET email=EXCLUDED.email,password_hash=EXCLUDED.password_hash,google_id=EXCLUDED.google_id,
+             full_name=EXCLUDED.full_name,phone=EXCLUDED.phone,avatar_url=EXCLUDED.avatar_url,role=EXCLUDED.role,status=EXCLUDED.status,
+             preferred_language=EXCLUDED.preferred_language,updated_at=EXCLUDED.updated_at,record_json=EXCLUDED.record_json`,
+          [user.id,user.email,user.passwordHash || null,user.googleId || null,user.fullName,user.phone || null,user.avatarUrl || null,user.role,user.status,user.preferredLanguage,user.createdAt,user.updatedAt,JSON.stringify(user)],
+        );
+      }
+      for (const provider of this.providers.values()) {
+        const districtId = GeoService.getDistrictById(provider.casablancaDistrict)?.id || provider.casablancaDistrict;
+        await client.query(
+          `INSERT INTO app_providers(id,user_id,public_name,bio,district_id,location_geom,verification_status,is_available,average_rating,reviews_count,indicative_hourly_rate,experience_years,trades,languages,portfolio,record_json)
+           VALUES($1,$2,$3,$4,$5,ST_SetSRID(ST_MakePoint($6,$7),4326),$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16::jsonb,$17::jsonb)
+           ON CONFLICT(id) DO UPDATE SET public_name=EXCLUDED.public_name,bio=EXCLUDED.bio,district_id=EXCLUDED.district_id,
+             location_geom=EXCLUDED.location_geom,verification_status=EXCLUDED.verification_status,is_available=EXCLUDED.is_available,
+             average_rating=EXCLUDED.average_rating,reviews_count=EXCLUDED.reviews_count,indicative_hourly_rate=EXCLUDED.indicative_hourly_rate,
+             experience_years=EXCLUDED.experience_years,trades=EXCLUDED.trades,languages=EXCLUDED.languages,portfolio=EXCLUDED.portfolio,record_json=EXCLUDED.record_json`,
+          [provider.id,provider.userId,provider.publicName,provider.bio || '',districtId,provider.longitude,provider.latitude,provider.verificationStatus,provider.isAvailable,provider.averageRating,provider.reviewsCount,provider.indicativeHourlyRate ?? null,provider.experienceYears ?? null,JSON.stringify(provider.trades || []),JSON.stringify(provider.languages || []),JSON.stringify(provider.portfolio || []),JSON.stringify(provider)],
+        );
+      }
+      for (const request of this.requests.values()) {
+        const districtId = GeoService.getDistrictById(request.casablancaDistrict)?.id || request.casablancaDistrict;
+        const categoryId = request.serviceCategory || this.categories[0]?.id;
+        if (!this.categories.some(c => c.id === categoryId)) {
+          await client.query('INSERT INTO app_categories(id,name_fr,name_ar) VALUES($1,$1,$1) ON CONFLICT(id) DO NOTHING', [request.serviceCategory]);
+        }
+        await client.query(
+          `INSERT INTO app_service_requests(id,client_id,provider_id,category_id,title,description,photos,urgency,displacement_mode,district_id,exact_address,client_geom,status,scheduled_at,created_at,updated_at,completed_at,closed_at,dispute_reason,delay_info,travel_outcome,record_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,ST_SetSRID(ST_MakePoint($12,$13),4326),$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22::jsonb,$23::jsonb)
+           ON CONFLICT(id) DO UPDATE SET provider_id=EXCLUDED.provider_id,category_id=EXCLUDED.category_id,title=EXCLUDED.title,description=EXCLUDED.description,
+             photos=EXCLUDED.photos,urgency=EXCLUDED.urgency,displacement_mode=EXCLUDED.displacement_mode,district_id=EXCLUDED.district_id,
+             exact_address=EXCLUDED.exact_address,client_geom=EXCLUDED.client_geom,status=EXCLUDED.status,scheduled_at=EXCLUDED.scheduled_at,
+             updated_at=EXCLUDED.updated_at,completed_at=EXCLUDED.completed_at,closed_at=EXCLUDED.closed_at,dispute_reason=EXCLUDED.dispute_reason,
+             delay_info=EXCLUDED.delay_info,travel_outcome=EXCLUDED.travel_outcome,record_json=EXCLUDED.record_json`,
+          [request.id,request.clientId,request.providerId,categoryId,request.title,request.description,JSON.stringify(request.photos || []),request.urgency || 'THIS_WEEK',request.displacementMode,districtId,request.exactAddress || `Quartier ${districtId}`,request.longitude,request.latitude,request.status,request.scheduledAt,request.createdAt,request.updatedAt,request.completedAt || null,request.closedAt || null,request.disputeReason || null,JSON.stringify(request.delayInfo || null),JSON.stringify(request.travelOutcome || null),JSON.stringify(request)],
+        );
+        await client.query('DELETE FROM app_request_photos WHERE request_id=$1',[request.id]);
+        for (const [position,url] of (request.photos || []).slice(0,5).entries()) {
+          await client.query('INSERT INTO app_request_photos(request_id,position,storage_url) VALUES($1,$2,$3)',[request.id,position,url]);
+        }
+      }
+      for (const quote of this.quotes.values()) {
+        await client.query(
+          `INSERT INTO app_quotes(id,request_id,version,labor_price,travel_price,material_cost,material_items,material_justification,estimated_duration,estimated_travel_minutes,travel_price_recommended,estimated_travel_minutes_recommended,estimated_duration_recommended,notes,status,created_at,accepted_at,record_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+           ON CONFLICT(id) DO UPDATE SET labor_price=EXCLUDED.labor_price,travel_price=EXCLUDED.travel_price,material_cost=EXCLUDED.material_cost,
+             material_items=EXCLUDED.material_items,material_justification=EXCLUDED.material_justification,estimated_duration=EXCLUDED.estimated_duration,
+             estimated_travel_minutes=EXCLUDED.estimated_travel_minutes,status=EXCLUDED.status,accepted_at=EXCLUDED.accepted_at,record_json=EXCLUDED.record_json`,
+          [quote.id,quote.requestId,quote.version,quote.laborPrice,quote.travelPrice,quote.materialCost,JSON.stringify(quote.materialItems || []),quote.materialJustification || '',quote.estimatedDuration,quote.estimatedTravelMinutes ?? null,quote.travelPriceRecommended || false,quote.estimatedTravelMinutesRecommended || false,quote.estimatedDurationRecommended || false,quote.notes || '',quote.status,quote.createdAt,quote.acceptedAt || null,JSON.stringify(quote)],
+        );
+      }
+      for (const message of this.messages.values()) {
+        await client.query(
+          `INSERT INTO app_messages(id,request_id,sender_id,sender_name,sender_role,content,attachment_url,is_read,created_at,record_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) ON CONFLICT(id) DO UPDATE SET content=EXCLUDED.content,is_read=EXCLUDED.is_read,record_json=EXCLUDED.record_json`,
+          [message.id,message.requestId,message.senderId,message.senderName,message.senderRole,message.content,message.attachmentUrl || null,message.isRead,message.createdAt,JSON.stringify(message)],
+        );
+      }
+      for (const review of this.reviews.values()) {
+        await client.query(
+          `INSERT INTO app_reviews(id,request_id,client_id,provider_id,rating,comment,moderation_status,created_at,record_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT(id) DO UPDATE SET rating=EXCLUDED.rating,comment=EXCLUDED.comment,moderation_status=EXCLUDED.moderation_status,record_json=EXCLUDED.record_json`,
+          [review.id,review.requestId,review.clientId,review.providerId,review.rating,review.comment,review.moderationStatus,review.createdAt,JSON.stringify(review)],
+        );
+      }
+      for (const log of this.auditLogs) {
+        await client.query(
+          `INSERT INTO app_audit_logs(id,admin_id,action,target_id,target_type,metadata,created_at,record_json)
+           VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb) ON CONFLICT(id) DO UPDATE SET metadata=EXCLUDED.metadata,record_json=EXCLUDED.record_json`,
+          [log.id,log.adminId,log.action,log.targetId,log.targetType,JSON.stringify(log.metadata || {}),log.createdAt,JSON.stringify(log)],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   // CATEGORIES & PREDEFINED NEEDS
@@ -50,6 +252,7 @@ export class DatabaseService {
 
   saveUser(user: User): User {
     this.users.set(user.id, user);
+    this.schedulePersist();
     return user;
   }
 
@@ -64,6 +267,7 @@ export class DatabaseService {
 
   createProviderProfile(profile: ProviderProfile): ProviderProfile {
     this.providers.set(profile.id, profile);
+    this.schedulePersist();
     return profile;
   }
 
@@ -72,11 +276,129 @@ export class DatabaseService {
     if (!existing) return undefined;
     const updated = { ...existing, ...updates };
     this.providers.set(id, updated);
+    this.schedulePersist();
     return updated;
   }
 
   getAllApprovedProviders(): ProviderProfile[] {
     return Array.from(this.providers.values()).filter(p => p.verificationStatus === 'APPROVED');
+  }
+
+  updateProviderLocation(
+    providerId: string,
+    location: { latitude: number; longitude: number; capturedAt: string },
+  ): void {
+    this.providerLocations.set(providerId, location);
+  }
+
+  findProviderLocation(providerId: string) {
+    return this.providerLocations.get(providerId);
+  }
+
+  async searchProvidersSpatial(options: {
+    longitude?: number;
+    latitude?: number;
+    trade?: string;
+    districtId?: string;
+    maxDistanceMeters?: number;
+    limit?: number;
+  }): Promise<Array<{ provider: ProviderProfile; distanceKm: number | null }>> {
+    if (!this.pool) return [];
+    const lon = options.longitude ?? null;
+    const lat = options.latitude ?? null;
+    const radius = options.maxDistanceMeters ?? null;
+    const districtId = options.districtId || null;
+    const trade = options.trade?.trim() || null;
+    const limit = Math.max(1, Math.min(100, options.limit || 20));
+    const distanceOrder = lon === null || lat === null
+      ? 'p.average_rating DESC, p.reviews_count DESC'
+      : 'p.location_geom::geography <-> o.geog';
+    const { rows } = await this.pool.query<{ provider: ProviderProfile; distance_km: number | null }>(
+      `WITH origin AS (
+         SELECT CASE WHEN $1::float8 IS NULL OR $2::float8 IS NULL THEN NULL::geography
+                     ELSE ST_SetSRID(ST_MakePoint($1,$2),4326)::geography END AS geog
+       )
+       SELECT p.record_json AS provider,
+              CASE WHEN o.geog IS NULL THEN NULL ELSE ST_Distance(p.location_geom::geography,o.geog)/1000.0 END AS distance_km
+       FROM app_providers p CROSS JOIN origin o
+       WHERE p.verification_status='APPROVED' AND p.is_available
+         AND ($3::text IS NULL OR EXISTS (
+           SELECT 1 FROM jsonb_array_elements_text(p.trades) trade
+           WHERE trade ILIKE '%' || $3 || '%'
+         ) OR p.bio ILIKE '%' || $3 || '%' OR p.public_name ILIKE '%' || $3 || '%')
+         AND ($4::text IS NULL OR p.district_id=$4)
+         AND (o.geog IS NULL OR $5::float8 IS NULL OR ST_DWithin(p.location_geom::geography,o.geog,$5))
+       ORDER BY ${distanceOrder}
+       LIMIT $6`,
+      [lon, lat, trade, districtId, radius, limit],
+    );
+    return rows.map(row => ({ provider: row.provider, distanceKm: row.distance_km === null ? null : Number(row.distance_km) }));
+  }
+
+  async saveSpatialAnalysis(payload: Record<string, any>): Promise<void> {
+    if (!this.pool || typeof payload.request_id !== 'string') return;
+    const analyzedAt = payload.analyzed_at && Number.isFinite(Date.parse(payload.analyzed_at))
+      ? new Date(payload.analyzed_at)
+      : new Date();
+    const districtId = typeof payload.matched_district_id === 'string'
+      ? GeoService.getDistrictById(payload.matched_district_id)?.id || null
+      : null;
+    await this.pool.query(
+      `INSERT INTO sedona_spatial_results(request_id,matched_district_id,nearest_providers,analyzed_at)
+       VALUES($1,$2,$3::jsonb,$4)
+       ON CONFLICT(request_id) DO UPDATE SET matched_district_id=EXCLUDED.matched_district_id,
+         nearest_providers=EXCLUDED.nearest_providers,analyzed_at=EXCLUDED.analyzed_at`,
+      [payload.request_id,districtId,JSON.stringify(payload.nearest_providers || []),analyzedAt],
+    );
+  }
+
+  async findSpatialAnalysis(requestId: string): Promise<Record<string, any> | null> {
+    if (!this.pool) return null;
+    const { rows } = await this.pool.query(
+      `SELECT s.request_id,s.matched_district_id,d.name_fr AS matched_district_name,
+              s.nearest_providers,s.analyzed_at,
+              COALESCE(h.active_requests_count,0)::integer AS active_requests_count,
+              COALESCE(h.is_hotspot,FALSE) AS is_hotspot,
+              h.analysis_timestamp AS demand_analyzed_at
+       FROM sedona_spatial_results s
+       LEFT JOIN app_districts d ON d.id=s.matched_district_id
+       LEFT JOIN LATERAL (
+         SELECT active_requests_count,is_hotspot,analysis_timestamp
+         FROM sedona_hotspot_events
+         WHERE district_id=s.matched_district_id
+         ORDER BY analysis_timestamp DESC NULLS LAST
+         LIMIT 1
+       ) h ON TRUE
+       WHERE s.request_id=$1`,
+      [requestId],
+    );
+    return rows[0] || null;
+  }
+
+  async findDistrictSpatialInsight(districtId: string): Promise<Record<string, any> | null> {
+    if (!this.pool) return null;
+    const { rows } = await this.pool.query(
+      `SELECT h.district_id,d.name_fr AS district_name,
+              h.active_requests_count::integer AS active_requests_count,
+              h.is_hotspot,h.analysis_timestamp
+       FROM sedona_hotspot_events h
+       LEFT JOIN app_districts d ON d.id=h.district_id
+       WHERE h.district_id=$1
+       ORDER BY h.analysis_timestamp DESC NULLS LAST
+       LIMIT 1`,
+      [districtId],
+    );
+    return rows[0] || null;
+  }
+
+  async spatialDistanceKm(lonA: number, latA: number, lonB: number, latB: number): Promise<number | null> {
+    if (!this.pool) return null;
+    const { rows } = await this.pool.query<{ distance_km: string }>(
+      `SELECT ST_Distance(ST_SetSRID(ST_MakePoint($1,$2),4326)::geography,
+                          ST_SetSRID(ST_MakePoint($3,$4),4326)::geography)/1000.0 AS distance_km`,
+      [lonA,latA,lonB,latB],
+    );
+    return Number(rows[0]?.distance_km ?? 0);
   }
 
   getAllPendingProviders(): ProviderProfile[] {
@@ -104,12 +426,14 @@ export class DatabaseService {
     if (!existing) return undefined;
     const updated = { ...existing, ...updates };
     this.reviews.set(id, updated);
+    this.schedulePersist();
     return updated;
   }
 
   // REQUESTS
   saveRequest(req: ServiceRequest): ServiceRequest {
     this.requests.set(req.id, req);
+    this.schedulePersist();
     return req;
   }
 
@@ -134,12 +458,14 @@ export class DatabaseService {
     if (!existing) return undefined;
     const updated = { ...existing, ...updates, updatedAt: new Date().toISOString() };
     this.requests.set(id, updated);
+    this.schedulePersist();
     return updated;
   }
 
   // QUOTES
   saveQuote(quote: Quote): Quote {
     this.quotes.set(quote.id, quote);
+    this.schedulePersist();
     return quote;
   }
 
@@ -159,12 +485,14 @@ export class DatabaseService {
     if (!existing) return undefined;
     const updated = { ...existing, ...updates };
     this.quotes.set(id, updated);
+    this.schedulePersist();
     return updated;
   }
 
   // MESSAGES
   saveMessage(msg: ChatMessage): ChatMessage {
     this.messages.set(msg.id, msg);
+    this.schedulePersist();
     return msg;
   }
 
@@ -188,6 +516,7 @@ export class DatabaseService {
       provider.averageRating = Math.round(avg * 10) / 10;
       provider.reviewsCount = provReviews.length;
     }
+    this.schedulePersist();
     return review;
   }
 
@@ -200,6 +529,7 @@ export class DatabaseService {
   // AUDIT LOGS
   saveAuditLog(log: AdminAuditLog): void {
     this.auditLogs.unshift(log);
+    this.schedulePersist();
   }
 
   getAllAuditLogs(): AdminAuditLog[] {
@@ -886,5 +1216,47 @@ export class DatabaseService {
       acceptedAt: '2026-10-28T10:00:00Z'
     };
     this.quotes.set(disputeQuote.id, disputeQuote);
+
+    // Demande clôturée de démonstration (pour illustrer date ouverture / date fermeture et affichage grisé)
+    const closedRequest: ServiceRequest = {
+      id: 'req_closed_01',
+      clientId: clientUser.id,
+      providerId: 'prov_brahim',
+      serviceCategory: 'Plomberie',
+      title: 'Débouchage canalisation / WC',
+      description: 'Intervention terminée avec succès sur l\'évacuation de la salle de bain.',
+      photos: ['https://images.unsplash.com/photo-1585704032915-c3400ca199e7?auto=format&fit=crop&w=600&q=80'],
+      displacementMode: 'MODE_B_PROVIDER_MOVES',
+      casablancaDistrict: 'Bourgogne',
+      exactAddress: '14 Rue Taha Houceine, Résidence Al Manar 3ème étage, Bourgogne',
+      latitude: 33.5975,
+      longitude: -7.6438,
+      status: 'CLOSED_BY_CLIENT',
+      scheduledAt: '2026-02-12T10:00:00Z',
+      createdAt: '2026-02-11T09:15:00Z',
+      updatedAt: '2026-02-12T17:45:00Z',
+      completedAt: '2026-02-12T17:45:00Z',
+      closedAt: '2026-02-12T17:45:00Z'
+    };
+    this.requests.set(closedRequest.id, closedRequest);
+
+    const closedQuote: Quote = {
+      id: 'quote_closed_01',
+      requestId: closedRequest.id,
+      version: 1,
+      laborPrice: 200,
+      travelPrice: 50,
+      materialCost: 0,
+      materialItems: [],
+      materialJustification: '',
+      totalPrice: 250,
+      estimatedDuration: '1 h 30',
+      estimatedTravelMinutes: 18,
+      notes: 'Débouchage haute pression terminé.',
+      status: 'ACCEPTED',
+      createdAt: '2026-02-11T10:00:00Z',
+      acceptedAt: '2026-02-11T10:30:00Z'
+    };
+    this.quotes.set(closedQuote.id, closedQuote);
   }
 }

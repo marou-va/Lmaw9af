@@ -382,11 +382,11 @@ ON CONFLICT (id) DO NOTHING;
 
 /*
 -- -----------------------------------------------------------------------------
--- REQUÊTE 1 : KNN (K-Nearest Neighbors) — LES 3 ARTISANS LES PLUS PROCHES (K=3)
+-- REQUÊTE 1 : KNN (K-Nearest Neighbors) — LES 5 ARTISANS LES PLUS PROCHES (K=5)
 -- -----------------------------------------------------------------------------
 -- Utilise l'opérateur spatial KNN (<->) supporté UNIQUEMENT par l'index R-Tree (GiST).
 -- PostGIS effectue une descente d'arbre Branch-and-Bound et s'arrête exactement
--- dès que les 3 plus proches sont trouvés (Complexité O(log N)), sans balayer la table !
+-- dès que les 5 plus proches sont trouvés (Complexité O(log N)), sans balayer la table !
 -- SRID utilisé : 4326 (WGS84 GPS mondial), converti en geography pour une distance
 -- exacte en mètres/kilomètres sur le sphéroïde terrestre.
 
@@ -412,7 +412,7 @@ WHERE
 ORDER BY 
     -- Opérateur KNN indexé par R-Tree (GiST)
     p.location_coords::geography <-> ST_SetSRID(ST_MakePoint(-7.6366, 33.5821), 4326)::geography
-LIMIT 3; -- K = 3 plus proches voisins
+LIMIT 5; -- K = 5 plus proches voisins
 
 -- -----------------------------------------------------------------------------
 -- REQUÊTE 2 : RECHERCHE DANS UN RAYON (ex: 10 KM)

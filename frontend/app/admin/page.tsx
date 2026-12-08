@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { 
   ShieldCheck, 
   AlertTriangle, 
@@ -11,7 +11,6 @@ import {
   Clock, 
   DollarSign, 
   MapPin, 
-  ArrowLeft, 
   RefreshCw, 
   Eye, 
   Lock, 
@@ -22,12 +21,14 @@ import {
   Layers,
   Search
 } from 'lucide-react';
-import Link from 'next/link';
 
 const API_BASE = 'http://localhost:4000/api/v1';
 
 export default function AdminConsolePage() {
   const [token, setToken] = useState<string>('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'verifications' | 'providers' | 'disputes' | 'reviews' | 'audit'>('kpis');
   
   // Données de l'API BDD
@@ -43,7 +44,7 @@ export default function AdminConsolePage() {
   const [rejectReason, setRejectReason] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [providerFilter, setProviderFilter] = useState<string>('ALL');
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
   const [notification, setNotification] = useState<string | null>(null);
 
   const notify = (msg: string) => {
@@ -51,26 +52,29 @@ export default function AdminConsolePage() {
     setTimeout(() => setNotification(null), 4000);
   };
 
-  useEffect(() => {
-    initAdminSession();
-  }, []);
-
-  // 1. Initialisation session Admin & Chargement BDD
-  const initAdminSession = async () => {
+  const signInAsAdmin = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     setIsLoading(true);
+    setAuthError(null);
     try {
-      const authRes = await fetch(`${API_BASE}/auth/demo-login`, {
+      const authRes = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userType: 'admin' })
+        body: JSON.stringify({ email: email.trim(), password })
       });
       const authData = await authRes.json();
-      const adminToken = authData.token;
-      setToken(adminToken);
+      if (!authRes.ok) {
+        throw new Error(authData.error || 'Échec de la connexion. Vérifiez vos identifiants.');
+      }
+      if (authData.user?.role !== 'ADMIN') {
+        throw new Error('Cette console est réservée aux comptes administrateur.');
+      }
 
-      await fetchAllData(adminToken);
-    } catch (e) {
-      console.error("Erreur de connexion à la base de données :", e);
+      setToken(authData.token);
+      setPassword('');
+      await fetchAllData(authData.token);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Connexion impossible.');
     } finally {
       setIsLoading(false);
     }
@@ -198,6 +202,59 @@ export default function AdminConsolePage() {
     }
   };
 
+  if (!token) {
+    return (
+      <main className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-xl">
+          <div className="mb-6 flex items-center gap-3">
+            <div className="rounded-xl bg-emerald-600 p-3 text-white">
+              <ShieldCheck className="h-6 w-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">Administration Lmaw9af</h1>
+              <p className="text-sm text-slate-500">Connectez-vous avec un compte administrateur.</p>
+            </div>
+          </div>
+          <form onSubmit={signInAsAdmin} className="space-y-4">
+            <div>
+              <label htmlFor="admin-email" className="mb-1 block text-sm font-medium text-slate-700">Adresse e-mail</label>
+              <input
+                id="admin-email"
+                type="email"
+                autoComplete="username"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-password" className="mb-1 block text-sm font-medium text-slate-700">Mot de passe</label>
+              <input
+                id="admin-password"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+              />
+            </div>
+            {authError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{authError}</p>}
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
+            >
+              <Lock className="h-4 w-4" />
+              {isLoading ? 'Connexion…' : 'Se connecter'}
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans">
       
@@ -213,13 +270,6 @@ export default function AdminConsolePage() {
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Link 
-              href="/"
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
-              title="Retourner au portail public"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </Link>
             <div className="bg-emerald-600 text-white font-black text-sm px-2 py-1 rounded-lg">
               ADMIN
             </div>
@@ -234,6 +284,20 @@ export default function AdminConsolePage() {
           </div>
 
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => {
+                setToken('');
+                setStats(null);
+                setPendingVerifications([]);
+                setAllProviders([]);
+                setDisputes([]);
+                setReviews([]);
+                setAuditLogs([]);
+              }}
+              className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+            >
+              Se déconnecter
+            </button>
             <button
               onClick={() => fetchAllData(token)}
               disabled={isLoading}

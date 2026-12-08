@@ -50,6 +50,8 @@ export interface ProviderProfile {
   casablancaDistrict: string; // e.g. "Maârif", "Derb Sultan"
   latitude: number;
   longitude: number;
+  locationAddress?: string;
+  profileCompleted?: boolean;
   verificationStatus: VerificationStatus;
   cinNumber?: string;
   cinRectoUrl?: string;
@@ -75,6 +77,7 @@ export interface PortfolioItem {
 }
 
 export type DisplacementMode = 'MODE_A_CLIENT_MOVES' | 'MODE_B_PROVIDER_MOVES' | 'NO_TRAVEL';
+export type RequestUrgency = 'FLEXIBLE' | 'THIS_WEEK' | 'WITHIN_48H' | 'EMERGENCY';
 
 export type RequestStatus = 
   | 'DRAFT_SENT'
@@ -101,10 +104,13 @@ export interface ServiceRequest {
   serviceCategory: string;
   title: string;
   description: string;
+  materialsNeeded?: string;
   photos: string[];
+  urgency?: RequestUrgency;
   displacementMode: DisplacementMode;
   casablancaDistrict: string;
-  exactAddress?: string; // Visible ONLY after ACCEPTED
+  incidentAddress?: string; // Address/label of the chosen intervention point
+  exactAddress?: string; // Legacy requests only
   latitude: number;
   longitude: number;
   status: RequestStatus;
@@ -113,7 +119,19 @@ export interface ServiceRequest {
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  closedAt?: string;
   disputeReason?: string;
+  travelOutcome?: TravelOutcome;
+}
+
+export interface TripEstimate {
+  crowDistanceKm: number;
+  drivingDistanceKm: number;
+  durationMinutes: number;
+  suggestedTravelCostMad: number;
+  recommendedWorkDuration?: string;
+  routePoints?: Array<[latitude: number, longitude: number]>;
+  routeSource?: 'OPENSTREETMAP' | 'ESTIMATE';
 }
 
 export type QuoteStatus = 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'SUPERSEDED';
@@ -138,10 +156,21 @@ export interface Quote {
   materialJustification?: string; // Explication / référence facture
   totalPrice: number;     // Somme validée
   estimatedDuration: string; // ex: "2 heures", "1 demi-journée"
+  estimatedTravelMinutes?: number;
+  travelPriceRecommended?: boolean;
+  estimatedTravelMinutesRecommended?: boolean;
+  estimatedDurationRecommended?: boolean;
   notes?: string;
   status: QuoteStatus;
   createdAt: string;
   acceptedAt?: string;
+}
+
+export interface TravelOutcome {
+  actualTravelPrice: number;
+  actualTravelMinutes: number;
+  reportedBy: string;
+  reportedAt: string;
 }
 
 export interface ChatMessage {
@@ -149,7 +178,7 @@ export interface ChatMessage {
   requestId: string;
   senderId: string;
   senderName: string;
-  senderRole: UserRole;
+  senderRole: UserRole | 'SYSTEM';
   content: string;
   attachmentUrl?: string;
   isRead: boolean;
