@@ -44,7 +44,7 @@ Lmaw9af/
 │   ├── LIVRABLES_1_A_4.md    # Cadrage produit, personas, stories Gherkin, matrice MVP
 │   └── LIVRABLES_5_A_16.md   # Architecture, PostGIS, Kafka, API REST, CNDP
 │
-└── docker-compose.yml        # Stack complète (Postgres/PostGIS, Kafka, MinIO S3, Backend, Frontend)
+└── docker-compose.yml        # PostgreSQL/PostGIS, pgAdmin, backend; Kafka disponible via profil events
 ```
 
 ---
@@ -120,10 +120,7 @@ activation du débogage USB ; configurez alors l’adresse IP du PC comme pour l
 
 ### Limites du mode local
 
-Les données de démonstration sont conservées en mémoire et sont réinitialisées au redémarrage
-du backend. L’application peut démarrer sans Docker ; Kafka utilise alors son bus mémoire.
-Le port 5432 n’est pas utilisé par ce mode. Docker Compose est disponible pour les services
-d’infrastructure, mais le backend actuel utilise son stockage mémoire pour les données métier.
+Mode memoire : secours lorsque PostgreSQL est desactive. Pour la persistance locale, demarrez PostgreSQL/PostGIS et l?API avec `docker compose up -d postgres pgadmin backend`. Le port PostgreSQL sur l?hote est 5433 par defaut.
 
 ### Devis recommandés et suivi de déplacement
 
@@ -154,13 +151,13 @@ Le port hôte Docker est `5433` par défaut afin de ne pas entrer en conflit ave
 déjà installé sur `5432`. Depuis la racine du projet, démarrez uniquement la base :
 
 ```powershell
-docker compose up -d postgres
+docker compose up -d postgres pgadmin backend
 ```
 
 Dans pgAdmin, enregistrez un nouveau serveur avec :
 
-- **Host name/address :** `localhost`
-- **Port :** `5433`
+- **Host name/address :** `postgres` (pgAdmin conteneurisé) ou `localhost` (pgAdmin externe)
+- **Port :** `5432` (conteneurisé) ou `5433` (depuis l’hôte)
 - **Maintenance database :** `lmaw9af_db`
 - **Username / Password :** les valeurs `POSTGRES_USER` / `POSTGRES_PASSWORD` de
   `docker-compose.yml`
@@ -169,6 +166,4 @@ Développez ensuite **Databases → lmaw9af_db → Schemas → public → Tables
 initialise les tables PostGIS lors de la première création du volume. Pour utiliser un autre
 port hôte, définissez `$env:POSTGRES_PORT` avant `docker compose up -d postgres`.
 
-Cette base contient le schéma et les données de référence SQL, mais l’API de démonstration
-actuelle ne s’y connecte pas encore : ses comptes, demandes et devis restent en mémoire et
-ne seront donc pas visibles dans pgAdmin.
+L?API persiste comptes, artisans, demandes, photos, devis, messages, avis et journaux dans des tables relationnelles. Les emplacements sont des geometries PostGIS SRID 4326 avec index GiST. Les requetes spatiales, Kafka et Sedona sont documentes dans `docs/POSTGIS_KAFKA_SEDONA.md`; Cloudinary et pgAdmin sont decrits dans `docs/CONFIGURATION_STOCKAGE.md`.

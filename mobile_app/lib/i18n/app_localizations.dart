@@ -251,6 +251,22 @@ class AppI18n {
   static String get writeMessageHint =>
       isArabic ? 'اكتب رسالتك هنا...' : 'Écrire un message...';
 
+  static String translateUrgency(String urgency) {
+    if (isArabic) {
+      switch (urgency) {
+        case 'FLEXIBLE': return 'موعد مرن';
+        case 'WITHIN_48H': return 'خلال 48 ساعة';
+        case 'EMERGENCY': return 'عاجل';
+        default: return 'هذا الأسبوع';
+      }
+    }
+    switch (urgency) {
+      case 'FLEXIBLE': return 'Flexible';
+      case 'WITHIN_48H': return 'Sous 48 h';
+      case 'EMERGENCY': return 'Urgent';
+      default: return 'Cette semaine';
+    }
+  }
   static String translateStatus(String status) {
     if (!isArabic) {
       switch (status) {

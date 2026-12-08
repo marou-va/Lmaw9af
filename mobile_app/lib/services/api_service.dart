@@ -20,9 +20,14 @@ class AuthSession {
 class ApiService {
   static const String _tokenKey = 'lmaw9af_jwt_token';
   static const String _serverUrlKey = 'lmaw9af_server_url';
+  static const String _configuredServerOrigin =
+      String.fromEnvironment('API_SERVER_ORIGIN');
 
   // Par défaut : localhost sur Web/Desktop, IP Wi-Fi locale sur mobile réel
   static String get defaultServerOrigin {
+    if (_configuredServerOrigin.isNotEmpty) {
+      return _configuredServerOrigin.replaceAll(RegExp(r'/+$'), '');
+    }
     if (kIsWeb ||
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS ||
@@ -32,7 +37,7 @@ class ApiService {
     if (defaultTargetPlatform == TargetPlatform.android) {
       return 'http://10.0.2.2:4000';
     }
-    return 'http://192.168.1.154:4000';
+    return 'http://192.168.0.107:4000';
   }
 
   static String serverOrigin = defaultServerOrigin;
@@ -102,10 +107,15 @@ class ApiService {
   static Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final savedUrl = prefs.getString(_serverUrlKey);
-    if (savedUrl != null && savedUrl.isNotEmpty) {
+    if (_configuredServerOrigin.isNotEmpty) {
+      serverOrigin = defaultServerOrigin;
+      await prefs.setString(_serverUrlKey, serverOrigin);
+    } else if (savedUrl != null && savedUrl.isNotEmpty) {
       final wasOldAndroidDefault =
           defaultTargetPlatform == TargetPlatform.android &&
-          savedUrl == 'http://192.168.11.111:4000';
+          (savedUrl == 'http://192.168.11.111:4000' ||
+              savedUrl == 'http://192.168.1.154:4000' ||
+              savedUrl == 'http://192.168.1.35:4000');
       if (wasOldAndroidDefault) {
         serverOrigin = defaultServerOrigin;
         await prefs.setString(_serverUrlKey, serverOrigin);

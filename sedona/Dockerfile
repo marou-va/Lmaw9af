@@ -3,7 +3,7 @@
 # Image PySpark 3.5 + Apache Sedona 1.6.0 pour streaming et batch spatiaux
 # =============================================================================
 
-FROM bitnami/spark:3.5.0
+FROM apache/spark:3.5.0
 
 USER root
 
@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Téléchargement et installation des JARs Apache Sedona dans le répertoire Spark jars
 # Sedona 1.6.0 compatible Spark 3.5 (Scala 2.12)
 ENV SEDONA_VERSION=1.6.0
-ENV SPARK_JARS_DIR=/opt/bitnami/spark/jars
+ENV SPARK_JARS_DIR=/opt/spark/jars
 
 RUN curl -sSL "https://repo1.maven.org/maven2/org/apache/sedona/sedona-spark-shaded-3.5_2.12/${SEDONA_VERSION}/sedona-spark-shaded-3.5_2.12-${SEDONA_VERSION}.jar" \
     -o "${SPARK_JARS_DIR}/sedona-spark-shaded-3.5_2.12-${SEDONA_VERSION}.jar" && \
@@ -45,7 +45,7 @@ COPY sedona_streaming_job.py /app/
 COPY sedona_batch_analytics.py /app/
 
 # Utilisateur non-root bitnami par défaut
-USER 1001
+USER 185
 
 # Commande de démarrage par défaut : exécution du job de streaming Kafka + Sedona
 CMD ["python3", "/app/sedona_streaming_job.py"]

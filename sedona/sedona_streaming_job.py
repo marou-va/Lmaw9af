@@ -99,10 +99,13 @@ def register_district_polygons(spark: SparkSession) -> None:
     """
     logger.info("Enregistrement des 16 polygones de quartiers de Casablanca...")
 
-    districts = get_district_centroids_list()
-
-    # Création du DataFrame Spark à partir des données de configuration
-    districts_df = spark.createDataFrame(districts)
+    districts_query = """
+    (SELECT id AS district_id,name_fr,name_ar,zone,
+            ST_X(centroid_geom) AS longitude,ST_Y(centroid_geom) AS latitude,
+            ST_AsText(service_area_geom) AS polygon_wkt
+     FROM app_districts WHERE is_active=TRUE) AS districts_subquery
+    """
+    districts_df = spark.read.jdbc(url=JDBC_URL,table=districts_query,properties=JDBC_PROPERTIES)
 
     # Ajout de la colonne géométrique Sedona à partir du WKT
     districts_df = districts_df.withColumn(
@@ -134,14 +137,14 @@ def load_providers_from_db(spark: SparkSession) -> DataFrame:
     (SELECT
         p.id AS provider_id,
         p.public_name,
-        p.casablanca_district_id AS district_id,
+        p.district_id,
         p.average_rating,
         p.reviews_count,
         p.indicative_hourly_rate,
         p.is_available,
-        ST_X(p.location_coords) AS longitude,
-        ST_Y(p.location_coords) AS latitude
-    FROM provider_profiles p
+        ST_X(p.location_geom) AS longitude,
+        ST_Y(p.location_geom) AS latitude
+    FROM app_providers p
     WHERE p.verification_status = 'APPROVED'
       AND p.is_available = TRUE
     ) AS providers_subquery
@@ -385,12 +388,12 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
             .write
             .jdbc(
                 url=JDBC_URL,
-                table="sedona_hotspot_analysis",
+                table="sedona_hotspot_events",
                 mode="append",
                 properties=JDBC_PROPERTIES,
             )
         )
-        logger.info("    → Hotspots écrits dans PostgreSQL (table: sedona_hotspot_analysis)")
+        logger.info("    → Hotspots écrits dans le staging PostGIS via JDBC")
     except Exception as e:
         logger.error(f"    ✗ Erreur d'écriture PostgreSQL hotspots : {e}")
 
@@ -398,6 +401,7 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
     try:
         heatmap_df = spark.sql("""
             SELECT
+                b.request_id,
                 b.latitude,
                 b.longitude,
                 b.matched_district_id,
@@ -414,12 +418,12 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
             heatmap_df.write
             .jdbc(
                 url=JDBC_URL,
-                table="sedona_demand_heatmap",
+                table="sedona_demand_events",
                 mode="append",
                 properties=JDBC_PROPERTIES,
             )
         )
-        logger.info("    → Données heatmap écrites dans PostgreSQL (table: sedona_demand_heatmap)")
+        logger.info("    → Événements heatmap convertis en geometry PostGIS par trigger")
     except Exception as e:
         logger.error(f"    ✗ Erreur d'écriture PostgreSQL heatmap : {e}")
 

@@ -87,7 +87,7 @@ Ce module fournit le moteur de traitement géospatial distribué à grande éche
 Le service est automatiquement orchestré avec Spark Master et Worker :
 
 ```bash
-docker compose up -d spark-master spark-worker sedona-analytics
+docker compose --profile sedona up -d --build zookeeper kafka spark-master spark-worker sedona-streaming
 ```
 
 ### 2. Exécution Locale Manuelle (Développement)
@@ -105,12 +105,8 @@ python sedona_batch_analytics.py
 
 ---
 
-## 📡 Endpoints REST Backend dédiés à Sedona
+## Résultats et requêtes
 
-Le backend expose 5 endpoints pour consommer directement les résultats des calculs Sedona :
+Les résultats streaming sont écrits dans `sedona_spatial_results`, `sedona_demand_heatmap` et `sedona_hotspots`. Les requêtes PostGIS destinées à l'application et à pgAdmin se trouvent dans `../backend/database/spatial_queries.sql`. L'API expose aussi la recherche artisan KNN dans `GET /api/v1/providers/knn`; les cinq anciennes routes Sedona décrites ci-dessous ne sont pas implémentées.
 
-1. `GET /api/v1/sedona/status` : État opérationnel du moteur Sedona, versions Spark/Sedona et topics Kafka surveillés.
-2. `GET /api/v1/sedona/demand-heatmap` : GeoJSON FeatureCollection avec intensité de demande et détection de points chauds.
-3. `GET /api/v1/sedona/travel-matrix` : Matrice 16×16 des distances géodésiques inter-quartiers.
-4. `GET /api/v1/sedona/provider-clusters` : Pôles d'artisans regroupés par algorithme DBSCAN (rayon ε = 2 km).
-5. `GET /api/v1/sedona/knn-analysis` : Simulation de requête KNN spatiale exécutée avec l'opérateur de proximité.
+Pour les commandes Compose à jour, les prérequis et le flux Kafka → Sedona → PostGIS, voir `../docs/POSTGIS_KAFKA_SEDONA.md`.

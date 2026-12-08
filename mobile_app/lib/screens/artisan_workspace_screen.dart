@@ -267,6 +267,25 @@ class _ArtisanWorkspaceScreenState extends State<ArtisanWorkspaceScreen> {
                               : AppColors.slate900,
                         ),
                       ),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: r.urgency == 'EMERGENCY' ? AppColors.amberBg : AppColors.emeraldBg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(r.urgency == 'EMERGENCY' ? Icons.priority_high : Icons.schedule, size: 14, color: r.urgency == 'EMERGENCY' ? AppColors.amberText : AppColors.emerald),
+                            const SizedBox(width: 5),
+                            Text(
+                              '${AppI18n.isArabic ? 'الموعد المطلوب' : 'Délai souhaité'} : ${AppI18n.translateUrgency(r.urgency)}',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: r.urgency == 'EMERGENCY' ? AppColors.amberText : AppColors.emeraldText),
+                            ),
+                          ],
+                        ),
+                      ),
                       const SizedBox(height: 2),
                       Text(
                         r.description,

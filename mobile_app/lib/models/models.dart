@@ -497,6 +497,7 @@ class ServiceRequestModel {
   final String description;
   final String materialsNeeded;
   final List<String> photos;
+  final String urgency;
   final String
   displacementMode; // 'MODE_A_CLIENT_MOVES', 'MODE_B_PROVIDER_MOVES', 'NO_TRAVEL'
   final String casablancaDistrict;
@@ -526,6 +527,7 @@ class ServiceRequestModel {
     required this.description,
     this.materialsNeeded = '',
     this.photos = const [],
+    this.urgency = 'THIS_WEEK',
     required this.displacementMode,
     required this.casablancaDistrict,
     this.incidentAddress = '',
@@ -574,6 +576,7 @@ class ServiceRequestModel {
               .where((e) => e.trim().isNotEmpty)
               .toList() ??
           const [],
+      urgency: json['urgency'] ?? 'THIS_WEEK',
       displacementMode: json['displacementMode'] ?? 'MODE_B_PROVIDER_MOVES',
       casablancaDistrict: json['casablancaDistrict'] ?? '',
       incidentAddress: json['incidentAddress']?.toString() ??

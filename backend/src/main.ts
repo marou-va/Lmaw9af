@@ -15,7 +15,7 @@ dotenv.config();
 
 const app = express();
 const server = http.createServer(app);
-const port = process.env.PORT || 4000;
+const port = Number(process.env.PORT) || 4000;
 
 // Socket.IO pour le temps réel
 const io = new SocketIOServer(server, {
@@ -267,11 +267,23 @@ kafka.subscribe('lmaw9af.requests.tracking_ended', (event) => {
   io.to(`request_${requestId}`).emit('location_tracking_ended', { reason });
 });
 
-server.listen(port, () => {
-  console.log(`====================================================`);
-  console.log(`🚀 Serveur Lmaw9af démarré sur http://localhost:${port}`);
-  console.log(`📍 Ville active: Casablanca & ses arrondissements`);
-  console.log(`📡 WebSocket & Kafka Streaming opérationnels`);
-  console.log(`====================================================`);
+kafka.subscribeExternal('lmaw9af.sedona.spatial_analysis', async (event) => {
+  try {
+    await db.saveSpatialAnalysis(event);
+  } catch (error) {
+    console.error('Could not persist Sedona spatial result:', error);
+  }
 });
 
+db.initialize().then(() => {
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Lmaw9af API running at http://localhost:${port}`);
+    console.log('Casablanca service area active; Kafka reconnects when its profile is enabled.');
+  });
+}).catch((error) => {
+  console.error('Unable to initialize PostgreSQL:', error);
+  process.exit(1);
+});
+
+process.on('SIGINT', () => { void db.close().finally(() => process.exit(0)); });
+process.on('SIGTERM', () => { void db.close().finally(() => process.exit(0)); });

@@ -276,7 +276,12 @@ apiRouter.post('/geo/estimate-trip', async (req, res) => {
   const routeDestination = displacementMode === 'MODE_B_PROVIDER_MOVES'
     ? { latitude: oLat, longitude: oLon }
     : providerPosition;
-  const crowDistanceKm = GeoService.calculateDistanceKm(
+  const crowDistanceKm = await db.spatialDistanceKm(
+    routeOrigin.longitude,
+    routeOrigin.latitude,
+    routeDestination.longitude,
+    routeDestination.latitude,
+  ) ?? GeoService.calculateDistanceKm(
     routeOrigin.latitude,
     routeOrigin.longitude,
     routeDestination.latitude,
@@ -311,7 +316,7 @@ apiRouter.post('/geo/estimate-trip', async (req, res) => {
 // 3. RECHERCHE D'ARTISANS & KNN (K-NEAREST NEIGHBORS K=5)
 // -----------------------------------------------------------------------------
 // Endpoint KNN : Les K plus proches artisans (par défaut K=5)
-apiRouter.get('/providers/knn', (req, res) => {
+apiRouter.get('/providers/knn', async (req, res) => {
   const { userLat, userLon, trade, k } = req.query;
   const kLimit = Math.max(1, Math.min(20, Number(k) || 5));
 
@@ -321,6 +326,39 @@ apiRouter.get('/providers/knn', (req, res) => {
 
   const uLat = parseFloat(userLat as string);
   const uLon = parseFloat(userLon as string);
+  if (!Number.isFinite(uLat) || !Number.isFinite(uLon) || uLat < -90 || uLat > 90 || uLon < -180 || uLon > 180) {
+    return res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+  }
+
+  if (db.isPostgresEnabled()) {
+    try {
+      const spatial = await db.searchProvidersSpatial({
+        longitude: uLon,
+        latitude: uLat,
+        trade: typeof trade === 'string' ? trade : undefined,
+        limit: kLimit,
+      });
+      return res.json({
+        k: kLimit,
+        userLocation: { lat: uLat, lon: uLon },
+        srid: 4326,
+        results: spatial.map(({ provider, distanceKm }) => {
+          const blurred = GeoService.blurCoordinates(provider.latitude, provider.longitude);
+          return {
+            ...toPublicProvider(provider, blurred.lat, blurred.lon),
+            ...getProviderRequestCounts(provider.id),
+            distanceKm,
+            drivingEstimate: distanceKm === null
+              ? null
+              : GeoService.estimateDrivingTimeAndDistance(distanceKm),
+          };
+        }),
+      });
+    } catch (error) {
+      console.error('PostGIS provider KNN query failed:', error);
+      return res.status(503).json({ error: 'La recherche géographique est temporairement indisponible.' });
+    }
+  }
 
   // Seuls les profils validés APPROVED
   let providers = db.getAllApprovedProviders();
@@ -342,9 +380,7 @@ apiRouter.get('/providers/knn', (req, res) => {
       const blurred = GeoService.blurCoordinates(p.latitude, p.longitude);
 
       return {
-        ...p,
-        latitude: blurred.lat,
-        longitude: blurred.lon,
+        ...toPublicProvider(p, blurred.lat, blurred.lon),
         ...getProviderRequestCounts(p.id),
         distanceKm,
         drivingEstimate: driving
@@ -361,8 +397,52 @@ apiRouter.get('/providers/knn', (req, res) => {
   });
 });
 
-apiRouter.get('/providers/search', (req, res) => {
+apiRouter.get('/providers/search', async (req, res) => {
   const { trade, district, userLat, userLon, maxDistanceKm } = req.query;
+
+  if (db.isPostgresEnabled()) {
+    const hasLon = userLon !== undefined;
+    const hasLat = userLat !== undefined;
+    if (hasLon !== hasLat) return res.status(400).json({ error: 'Fournissez la latitude et la longitude ensemble.' });
+    const lon = hasLon ? Number(userLon) : undefined;
+    const lat = hasLat ? Number(userLat) : undefined;
+    if ((lon !== undefined && (!Number.isFinite(lon) || lon < -180 || lon > 180)) ||
+        (lat !== undefined && (!Number.isFinite(lat) || lat < -90 || lat > 90))) {
+      return res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+    }
+    const requestedRadiusKm = maxDistanceKm === undefined ? undefined : Number(maxDistanceKm);
+    if (requestedRadiusKm !== undefined && (!Number.isFinite(requestedRadiusKm) || requestedRadiusKm <= 0 || requestedRadiusKm > 100)) {
+      return res.status(400).json({ error: 'La distance maximale doit être comprise entre 0 et 100 km.' });
+    }
+    const districtId = typeof district === 'string' ? GeoService.getDistrictById(district)?.id : undefined;
+    if (typeof district === 'string' && district.trim() && !districtId) {
+      return res.status(400).json({ error: 'Quartier de Casablanca inconnu.' });
+    }
+    try {
+      const spatial = await db.searchProvidersSpatial({
+        longitude: lon,
+        latitude: lat,
+        trade: typeof trade === 'string' ? trade : undefined,
+        districtId,
+        maxDistanceMeters: requestedRadiusKm === undefined ? undefined : requestedRadiusKm * 1000,
+        limit: 100,
+      });
+      return res.json(spatial.map(({ provider, distanceKm }) => {
+        const blurred = GeoService.blurCoordinates(provider.latitude, provider.longitude);
+        return {
+          ...toPublicProvider(provider, blurred.lat, blurred.lon),
+          ...getProviderRequestCounts(provider.id),
+          distanceKm,
+          drivingEstimate: distanceKm === null
+            ? null
+            : GeoService.estimateDrivingTimeAndDistance(distanceKm),
+        };
+      }));
+    } catch (error) {
+      console.error('PostGIS provider search failed:', error);
+      return res.status(503).json({ error: 'La recherche géographique est temporairement indisponible.' });
+    }
+  }
 
   // Règle d'or : Seuls les profils APPROVED sont visibles publiquement
   let providers = db.getAllApprovedProviders();
@@ -402,9 +482,7 @@ apiRouter.get('/providers/search', (req, res) => {
     const blurred = GeoService.blurCoordinates(p.latitude, p.longitude);
 
     return {
-      ...p,
-      latitude: blurred.lat,
-      longitude: blurred.lon,
+      ...toPublicProvider(p, blurred.lat, blurred.lon),
       ...getProviderRequestCounts(p.id),
       distanceKm,
       drivingEstimate
@@ -447,7 +525,17 @@ apiRouter.get('/providers/:id', (req, res) => {
   }
 
   const reviews = db.findReviewsByProviderId(provider.id);
-  res.json({ provider: { ...provider, ...getProviderRequestCounts(provider.id) }, reviews });
+  res.json({
+    provider: {
+      ...toPublicProvider(
+        provider,
+        provider.latitude,
+        provider.longitude,
+      ),
+      ...getProviderRequestCounts(provider.id),
+    },
+    reviews,
+  });
 });
 
 // Soumission du dossier de vérification (Artisan)
@@ -1393,6 +1481,32 @@ apiRouter.get('/admin/audit-logs', authMiddleware, roleGuard(['ADMIN']), (req, r
 // -----------------------------------------------------------------------------
 // HELPER: RÈGLE STRICTE DE MASQUAGE DE L'ADRESSE (Vie Privée)
 // -----------------------------------------------------------------------------
+function toPublicProvider(
+  provider: ProviderProfile,
+  latitude: number,
+  longitude: number,
+): Partial<ProviderProfile> {
+  return {
+    id: provider.id,
+    userId: provider.userId,
+    publicName: provider.publicName,
+    avatarUrl: provider.avatarUrl,
+    bio: provider.bio,
+    trades: provider.trades,
+    casablancaDistrict: provider.casablancaDistrict,
+    latitude,
+    longitude,
+    verificationStatus: provider.verificationStatus,
+    averageRating: provider.averageRating,
+    reviewsCount: provider.reviewsCount,
+    isAvailable: provider.isAvailable,
+    indicativeHourlyRate: provider.indicativeHourlyRate,
+    experienceYears: provider.experienceYears,
+    languages: provider.languages,
+    portfolio: provider.portfolio,
+  };
+}
+
 function buildTripEstimate(
   request: ServiceRequest,
   provider: any,

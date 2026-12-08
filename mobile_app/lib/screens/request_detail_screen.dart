@@ -1540,6 +1540,24 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                 ),
                                 const SizedBox(height: 8),
                                 Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: req.urgency == 'EMERGENCY' ? AppColors.amberBg : AppColors.emeraldBg,
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(req.urgency == 'EMERGENCY' ? Icons.priority_high : Icons.schedule, size: 16, color: req.urgency == 'EMERGENCY' ? AppColors.amberText : AppColors.emerald),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '${AppI18n.isArabic ? 'الموعد المطلوب' : 'Délai souhaité'} : ${AppI18n.translateUrgency(req.urgency)}',
+                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: req.urgency == 'EMERGENCY' ? AppColors.amberText : AppColors.emeraldText),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
                                     color: req.isClosed
@@ -1937,10 +1955,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                             runSpacing: 8,
                             children: [
                               if (isProvider &&
-                                  ![
-                                    'CLOSED_BY_CLIENT',
-                                    'CANCELLED',
-                                  ].contains(req.status))
+                                  ['DRAFT_SENT', 'DISCUSSION', 'QUOTE_OFFERED'].contains(req.status))
                                 ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: AppColors.emerald,
