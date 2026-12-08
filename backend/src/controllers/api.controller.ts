@@ -1,4 +1,5 @@
 import { Router, Response } from 'express';
+import { randomUUID } from 'crypto';
 import { AuthenticatedRequest, authMiddleware, roleGuard } from '../middlewares/auth.middleware';
 import { DatabaseService } from '../services/database.service';
 import { AuthService } from '../services/auth.service';
@@ -276,7 +277,12 @@ apiRouter.post('/geo/estimate-trip', async (req, res) => {
   const routeDestination = displacementMode === 'MODE_B_PROVIDER_MOVES'
     ? { latitude: oLat, longitude: oLon }
     : providerPosition;
-  const crowDistanceKm = GeoService.calculateDistanceKm(
+  const crowDistanceKm = await db.spatialDistanceKm(
+    routeOrigin.longitude,
+    routeOrigin.latitude,
+    routeDestination.longitude,
+    routeDestination.latitude,
+  ) ?? GeoService.calculateDistanceKm(
     routeOrigin.latitude,
     routeOrigin.longitude,
     routeDestination.latitude,
@@ -311,8 +317,8 @@ apiRouter.post('/geo/estimate-trip', async (req, res) => {
 // 3. RECHERCHE D'ARTISANS & KNN (K-NEAREST NEIGHBORS K=5)
 // -----------------------------------------------------------------------------
 // Endpoint KNN : Les K plus proches artisans (par défaut K=5)
-apiRouter.get('/providers/knn', (req, res) => {
-  const { userLat, userLon, trade, k } = req.query;
+apiRouter.get('/providers/knn', async (req, res) => {
+  const { userLat, userLon, trade, district, k } = req.query;
   const kLimit = Math.max(1, Math.min(20, Number(k) || 5));
 
   if (!userLat || !userLon) {
@@ -321,6 +327,47 @@ apiRouter.get('/providers/knn', (req, res) => {
 
   const uLat = parseFloat(userLat as string);
   const uLon = parseFloat(userLon as string);
+  if (!Number.isFinite(uLat) || !Number.isFinite(uLon) || uLat < -90 || uLat > 90 || uLon < -180 || uLon > 180) {
+    return res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+  }
+
+  const selectedDistrict = typeof district === 'string' && district.trim()
+    ? GeoService.getDistrictById(district)
+    : undefined;
+  if (typeof district === 'string' && district.trim() && !selectedDistrict) {
+    return res.status(400).json({ error: 'Quartier de Casablanca inconnu.' });
+  }
+
+  if (db.isPostgresEnabled()) {
+    try {
+      const spatial = await db.searchProvidersSpatial({
+        longitude: uLon,
+        latitude: uLat,
+        trade: typeof trade === 'string' ? trade : undefined,
+        districtId: selectedDistrict?.id,
+        limit: kLimit,
+      });
+      return res.json({
+        k: kLimit,
+        userLocation: { lat: uLat, lon: uLon },
+        srid: 4326,
+        results: spatial.map(({ provider, distanceKm }) => {
+          const blurred = GeoService.blurCoordinates(provider.latitude, provider.longitude);
+          return {
+            ...toPublicProvider(provider, blurred.lat, blurred.lon),
+            ...getProviderRequestCounts(provider.id),
+            distanceKm,
+            drivingEstimate: distanceKm === null
+              ? null
+              : GeoService.estimateDrivingTimeAndDistance(distanceKm),
+          };
+        }),
+      });
+    } catch (error) {
+      console.error('PostGIS provider KNN query failed:', error);
+      return res.status(503).json({ error: 'La recherche géographique est temporairement indisponible.' });
+    }
+  }
 
   // Seuls les profils validés APPROVED
   let providers = db.getAllApprovedProviders();
@@ -334,6 +381,14 @@ apiRouter.get('/providers/knn', (req, res) => {
     );
   }
 
+  if (selectedDistrict) {
+    providers = providers.filter(
+      (provider) =>
+        GeoService.getDistrictById(provider.casablancaDistrict)?.id ===
+        selectedDistrict.id,
+    );
+  }
+
   // Calcul spatial KNN (équivalent de l'opérateur PostGIS <->)
   const sorted = providers
     .map(p => {
@@ -342,9 +397,7 @@ apiRouter.get('/providers/knn', (req, res) => {
       const blurred = GeoService.blurCoordinates(p.latitude, p.longitude);
 
       return {
-        ...p,
-        latitude: blurred.lat,
-        longitude: blurred.lon,
+        ...toPublicProvider(p, blurred.lat, blurred.lon),
         ...getProviderRequestCounts(p.id),
         distanceKm,
         drivingEstimate: driving
@@ -361,8 +414,52 @@ apiRouter.get('/providers/knn', (req, res) => {
   });
 });
 
-apiRouter.get('/providers/search', (req, res) => {
+apiRouter.get('/providers/search', async (req, res) => {
   const { trade, district, userLat, userLon, maxDistanceKm } = req.query;
+
+  if (db.isPostgresEnabled()) {
+    const hasLon = userLon !== undefined;
+    const hasLat = userLat !== undefined;
+    if (hasLon !== hasLat) return res.status(400).json({ error: 'Fournissez la latitude et la longitude ensemble.' });
+    const lon = hasLon ? Number(userLon) : undefined;
+    const lat = hasLat ? Number(userLat) : undefined;
+    if ((lon !== undefined && (!Number.isFinite(lon) || lon < -180 || lon > 180)) ||
+        (lat !== undefined && (!Number.isFinite(lat) || lat < -90 || lat > 90))) {
+      return res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+    }
+    const requestedRadiusKm = maxDistanceKm === undefined ? undefined : Number(maxDistanceKm);
+    if (requestedRadiusKm !== undefined && (!Number.isFinite(requestedRadiusKm) || requestedRadiusKm <= 0 || requestedRadiusKm > 100)) {
+      return res.status(400).json({ error: 'La distance maximale doit être comprise entre 0 et 100 km.' });
+    }
+    const districtId = typeof district === 'string' ? GeoService.getDistrictById(district)?.id : undefined;
+    if (typeof district === 'string' && district.trim() && !districtId) {
+      return res.status(400).json({ error: 'Quartier de Casablanca inconnu.' });
+    }
+    try {
+      const spatial = await db.searchProvidersSpatial({
+        longitude: lon,
+        latitude: lat,
+        trade: typeof trade === 'string' ? trade : undefined,
+        districtId,
+        maxDistanceMeters: requestedRadiusKm === undefined ? undefined : requestedRadiusKm * 1000,
+        limit: 100,
+      });
+      return res.json(spatial.map(({ provider, distanceKm }) => {
+        const blurred = GeoService.blurCoordinates(provider.latitude, provider.longitude);
+        return {
+          ...toPublicProvider(provider, blurred.lat, blurred.lon),
+          ...getProviderRequestCounts(provider.id),
+          distanceKm,
+          drivingEstimate: distanceKm === null
+            ? null
+            : GeoService.estimateDrivingTimeAndDistance(distanceKm),
+        };
+      }));
+    } catch (error) {
+      console.error('PostGIS provider search failed:', error);
+      return res.status(503).json({ error: 'La recherche géographique est temporairement indisponible.' });
+    }
+  }
 
   // Règle d'or : Seuls les profils APPROVED sont visibles publiquement
   let providers = db.getAllApprovedProviders();
@@ -402,9 +499,7 @@ apiRouter.get('/providers/search', (req, res) => {
     const blurred = GeoService.blurCoordinates(p.latitude, p.longitude);
 
     return {
-      ...p,
-      latitude: blurred.lat,
-      longitude: blurred.lon,
+      ...toPublicProvider(p, blurred.lat, blurred.lon),
       ...getProviderRequestCounts(p.id),
       distanceKm,
       drivingEstimate
@@ -447,7 +542,17 @@ apiRouter.get('/providers/:id', (req, res) => {
   }
 
   const reviews = db.findReviewsByProviderId(provider.id);
-  res.json({ provider: { ...provider, ...getProviderRequestCounts(provider.id) }, reviews });
+  res.json({
+    provider: {
+      ...toPublicProvider(
+        provider,
+        provider.latitude,
+        provider.longitude,
+      ),
+      ...getProviderRequestCounts(provider.id),
+    },
+    reviews,
+  });
 });
 
 // Soumission du dossier de vérification (Artisan)
@@ -693,7 +798,12 @@ apiRouter.post('/requests', authMiddleware, roleGuard(['CLIENT']), (req: Authent
     requestId: newRequest.id,
     clientId: newRequest.clientId,
     providerId: newRequest.providerId,
-    displacementMode: newRequest.displacementMode
+    displacementMode: newRequest.displacementMode,
+    serviceCategory: newRequest.serviceCategory,
+    casablancaDistrict: newRequest.casablancaDistrict,
+    latitude: newRequest.latitude,
+    longitude: newRequest.longitude,
+    status: newRequest.status,
   });
 
   res.status(201).json(newRequest);
@@ -761,6 +871,108 @@ apiRouter.get('/requests/:id', authMiddleware, async (req: AuthenticatedRequest,
     tripEstimate,
     messages
   });
+});
+
+// GPS location events are sent to Kafka and persisted by the Sedona stream.
+apiRouter.post('/requests/:id/locations', authMiddleware, roleGuard(['PROVIDER']), async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const request = db.findRequestById(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(user, request)) {
+    return res.status(403).json({ error: 'Cette demande ne vous est pas destinée.' });
+  }
+
+  const eventType = String(req.body.eventType || 'provider_location_update');
+  const allowedEvents = new Set([
+    'provider_location_started',
+    'provider_location_update',
+    'provider_location_stopped',
+  ]);
+  if (!allowedEvents.has(eventType)) {
+    return res.status(400).json({ error: 'Type d’événement de localisation invalide.' });
+  }
+  if (
+    eventType !== 'provider_location_stopped' &&
+    !['ACCEPTED', 'IN_PROGRESS'].includes(request.status)
+  ) {
+    return res.status(409).json({ error: 'Le partage GPS est disponible après acceptation du devis.' });
+  }
+
+  const latitude = Number(req.body.latitude);
+  const longitude = Number(req.body.longitude);
+  if (
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+  ) {
+    return res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+  }
+
+  const rawAccuracy = req.body.accuracyMeters;
+  const accuracyMeters = rawAccuracy === undefined || rawAccuracy === null
+    ? null
+    : Number(rawAccuracy);
+  if (
+    accuracyMeters !== null &&
+    (!Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > 10000)
+  ) {
+    return res.status(400).json({ error: 'Précision GPS invalide.' });
+  }
+
+  const capturedAt = req.body.capturedAt ? new Date(req.body.capturedAt) : new Date();
+  if (!Number.isFinite(capturedAt.getTime())) {
+    return res.status(400).json({ error: 'Date de capture GPS invalide.' });
+  }
+  const provider = db.findProviderByUserId(user.id);
+  if (!provider || provider.id !== request.providerId) {
+    return res.status(403).json({ error: 'Seul l’artisan affecté peut partager sa position.' });
+  }
+
+  const eventId = typeof req.body.eventId === 'string' && req.body.eventId.length <= 120
+    ? req.body.eventId
+    : randomUUID();
+  try {
+    await kafka.publishRequiredEvent('lmaw9af.tracking.locations', {
+      eventId,
+      eventType,
+      requestId: request.id,
+      clientId: request.clientId,
+      providerId: provider.id,
+      serviceCategory: request.serviceCategory,
+      casablancaDistrict: request.casablancaDistrict,
+      latitude,
+      longitude,
+      requestLatitude: request.latitude,
+      requestLongitude: request.longitude,
+      accuracyMeters,
+      capturedAt: capturedAt.toISOString(),
+      status: request.status,
+    }, `${request.id}:${provider.id}`);
+    res.status(202).json({ eventId, accepted: true });
+  } catch (error) {
+    console.error('Could not publish provider location to Kafka:', error);
+    res.status(503).json({ error: 'Kafka est indisponible. Réessayez dans quelques instants.' });
+  }
+});
+
+apiRouter.get('/requests/:id/locations/latest', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+  const request = db.findRequestById(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+  if (!canAccessRequest(req.user!, request)) {
+    return res.status(403).json({ error: 'Accès à cette demande refusé.' });
+  }
+  if (!['ACCEPTED', 'IN_PROGRESS'].includes(request.status)) {
+    return res.json({ trackingAllowed: false, locations: [] });
+  }
+  if (!db.isPostgresEnabled()) {
+    return res.status(503).json({ error: 'Le stockage des positions PostGIS n’est pas activé.' });
+  }
+  try {
+    const locations = await db.getLatestRequestLocations(request.id);
+    res.json({ trackingAllowed: true, locations });
+  } catch (error) {
+    console.error('Could not read provider locations from PostGIS:', error);
+    res.status(503).json({ error: 'Historique de localisation temporairement indisponible.' });
+  }
 });
 
 // -----------------------------------------------------------------------------
@@ -956,7 +1168,14 @@ apiRouter.post('/requests/:id/quotes/accept', authMiddleware, roleGuard(['CLIENT
   kafka.publishEvent('lmaw9af.quotes.accepted', {
     requestId: request.id,
     quoteId: acceptedQuote.id,
-    totalAmount: acceptedQuote.totalPrice
+    totalAmount: acceptedQuote.totalPrice,
+    clientId: request.clientId,
+    providerId: request.providerId,
+    serviceCategory: request.serviceCategory,
+    casablancaDistrict: request.casablancaDistrict,
+    latitude: request.latitude,
+    longitude: request.longitude,
+    status: updatedReq.status,
   });
 
   res.json({
@@ -1032,7 +1251,16 @@ apiRouter.patch('/requests/:id/status', authMiddleware, (req: AuthenticatedReque
       completedAt: closedTimestamp,
       closedAt: closedTimestamp
     });
-    kafka.publishEvent('lmaw9af.requests.closed', { requestId: request.id, clientId: user.id });
+    kafka.publishEvent('lmaw9af.requests.closed', {
+      requestId: request.id,
+      clientId: user.id,
+      providerId: request.providerId,
+      serviceCategory: request.serviceCategory,
+      casablancaDistrict: request.casablancaDistrict,
+      latitude: request.latitude,
+      longitude: request.longitude,
+      status: newStatus,
+    });
   } else if (newStatus === 'DISPUTE') {
     if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
       return res.status(400).json({ error: 'Seuls les participants peuvent signaler un litige.' });
@@ -1393,6 +1621,32 @@ apiRouter.get('/admin/audit-logs', authMiddleware, roleGuard(['ADMIN']), (req, r
 // -----------------------------------------------------------------------------
 // HELPER: RÈGLE STRICTE DE MASQUAGE DE L'ADRESSE (Vie Privée)
 // -----------------------------------------------------------------------------
+function toPublicProvider(
+  provider: ProviderProfile,
+  latitude: number,
+  longitude: number,
+): Partial<ProviderProfile> {
+  return {
+    id: provider.id,
+    userId: provider.userId,
+    publicName: provider.publicName,
+    avatarUrl: provider.avatarUrl,
+    bio: provider.bio,
+    trades: provider.trades,
+    casablancaDistrict: provider.casablancaDistrict,
+    latitude,
+    longitude,
+    verificationStatus: provider.verificationStatus,
+    averageRating: provider.averageRating,
+    reviewsCount: provider.reviewsCount,
+    isAvailable: provider.isAvailable,
+    indicativeHourlyRate: provider.indicativeHourlyRate,
+    experienceYears: provider.experienceYears,
+    languages: provider.languages,
+    portfolio: provider.portfolio,
+  };
+}
+
 function buildTripEstimate(
   request: ServiceRequest,
   provider: any,

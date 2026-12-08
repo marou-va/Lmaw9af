@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # Base de données PostgreSQL avec PostGIS pour la recherche géographique
   postgres:
@@ -15,11 +13,33 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/database/init_lmaw9af_postgis.sql:/docker-entrypoint-initdb.d/01_init.sql
+      - ./backend/database/app_spatial_schema.sql:/docker-entrypoint-initdb.d/02_app_spatial_schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lmaw9af_user -d lmaw9af_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lmaw9af-net
+
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: lmaw9af-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@lmaw9af.ma}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-change-me-before-sharing}
+    ports:
+      - "5050:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - lmaw9af-net
 
   # Zookeeper pour Kafka
   zookeeper:
+    profiles: ["events", "sedona"]
     image: confluentinc/cp-zookeeper:7.4.0
     container_name: lmaw9af-zookeeper
     restart: always
@@ -31,6 +51,7 @@ services:
 
   # Apache Kafka Broker pour l'event streaming et la messagerie
   kafka:
+    profiles: ["events", "sedona"]
     image: confluentinc/cp-kafka:7.4.0
     container_name: lmaw9af-kafka
     restart: always
@@ -41,37 +62,111 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 168
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
     networks:
       - lmaw9af-net
 
-  # MinIO (Alternative S3 locale 100% gratuite et compatible AWS S3)
-  minio:
-    image: minio/minio:latest
-    container_name: lmaw9af-minio
-    restart: always
+  spark-master:
+    profiles: ["sedona"]
+    image: apache/spark:3.5.0
+    container_name: lmaw9af-spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
     ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: lmaw9af_minio_admin
-      MINIO_ROOT_PASSWORD: lmaw9af_minio_secret
-    command: server /data --console-address ":9001"
-    volumes:
-      - minio_data:/data
+      - "7077:7077"
+      - "8080:8080"
     networks:
       - lmaw9af-net
 
-  # Backend NestJS API
+  spark-worker:
+    profiles: ["sedona"]
+    image: apache/spark:3.5.0
+    container_name: lmaw9af-spark-worker
+    depends_on:
+      - spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    networks:
+      - lmaw9af-net
+
+  sedona-streaming:
+    profiles: ["sedona"]
+    build:
+      context: ./sedona
+      dockerfile: Dockerfile
+    container_name: lmaw9af-sedona-streaming
+    restart: unless-stopped
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: lmaw9af_db
+      DB_USER: lmaw9af_user
+      DB_PASSWORD: lmaw9af_secret_password
+      DATABASE_URL: jdbc:postgresql://postgres:5432/lmaw9af_db
+      SPARK_MASTER_URL: spark://spark-master:7077
+      STREAMING_CHECKPOINT_DIR: /app/output/checkpoints
+    volumes:
+      - sedona_output:/app/output
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      spark-master:
+        condition: service_started
+      spark-worker:
+        condition: service_started
+    networks:
+      - lmaw9af-net
+
+  sedona-batch:
+    profiles: ["sedona"]
+    build:
+      context: ./sedona
+      dockerfile: Dockerfile
+    container_name: lmaw9af-sedona-batch
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: lmaw9af_db
+      DB_USER: lmaw9af_user
+      DB_PASSWORD: lmaw9af_secret_password
+      DATABASE_URL: jdbc:postgresql://postgres:5432/lmaw9af_db
+      SPARK_MASTER_URL: spark://spark-master:7077
+    command: ["python3", "/app/sedona_batch_analytics.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      spark-master:
+        condition: service_started
+      spark-worker:
+        condition: service_started
+    networks:
+      - lmaw9af-net
+
+  # Backend API
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: lmaw9af-backend
     restart: always
+    env_file:
+      - ./backend/.env
     ports:
       - "4000:4000"
     environment:
@@ -79,19 +174,14 @@ services:
       NODE_ENV: development
       DATABASE_URL: "postgresql://lmaw9af_user:lmaw9af_secret_password@postgres:5432/lmaw9af_db?schema=public"
       KAFKA_BROKERS: "kafka:29092"
-      S3_ENDPOINT: "http://minio:9000"
-      S3_ACCESS_KEY: "lmaw9af_minio_admin"
-      S3_SECRET_KEY: "lmaw9af_minio_secret"
-      S3_BUCKET: "lmaw9af-storage"
       JWT_SECRET: "lmaw9af_jwt_casablanca_ultra_secret_key"
       GOOGLE_CLIENT_ID: "lmaw9af-google-client-id"
       OSRM_BASE_URL: ${OSRM_BASE_URL:-}
-      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-nhydqfbh}
-      CLOUDINARY_UPLOAD_PRESET: ${CLOUDINARY_UPLOAD_PRESET:-flutter_Lmaw9af}
+    volumes:
+      - backend_uploads:/app/uploads
     depends_on:
-      - postgres
-      - kafka
-      - minio
+      postgres:
+        condition: service_healthy
     networks:
       - lmaw9af-net
 
@@ -114,7 +204,8 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  sedona_output:
+  backend_uploads:
 
 networks:
   lmaw9af-net:

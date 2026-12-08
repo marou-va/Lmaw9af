@@ -1,0 +1,9 @@
+\set ON_ERROR_STOP on
+-- Run from repository root as a PostgreSQL superuser, e.g.:
+-- psql -h localhost -p 5433 -U postgres -f backend/database/create_local_database.psql
+SELECT 'CREATE ROLE lmaw9af_user LOGIN PASSWORD ''lmaw9af_secret_password'''
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='lmaw9af_user')\gexec
+SELECT 'CREATE DATABASE lmaw9af_db OWNER lmaw9af_user'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='lmaw9af_db')\gexec
+\connect lmaw9af_db
+\ir app_spatial_schema.sql

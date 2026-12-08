@@ -31,6 +31,9 @@ class CreateRequestScreen extends StatefulWidget {
 }
 
 class _CreateRequestScreenState extends State<CreateRequestScreen> {
+  static const _urgencyValues = ['FLEXIBLE', 'THIS_WEEK', 'WITHIN_48H', 'EMERGENCY'];
+  static const _urgencyLabels = ['Flexible', 'Cette semaine', 'Sous 48 h', 'Urgent'];
+  static const _urgencyLabelsAr = ['مرن', 'هذا الأسبوع', 'خلال 48 ساعة', 'مستعجل'];
   List<ServiceCategoryModel> _categories = [];
   List<CasablancaDistrictModel> _districts = [];
   bool _isLoadingData = true;
@@ -45,6 +48,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   bool _checkingExistingRequest = true;
 
   String _displacementMode = 'MODE_B_PROVIDER_MOVES';
+  int _urgencyLevel = 1;
   String _district = 'Bourgogne';
   bool _isSubmitting = false;
   bool _isLocating = false;
@@ -467,7 +471,11 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                     _buildLabel(AppI18n.descriptionLabel),
                     TextField(
                       controller: _descController,
-                      maxLines: 3,
+                      minLines: 3,
+                      maxLines: 6,
+                      maxLength: 1000,
+                      textCapitalization: TextCapitalization.sentences,
+                      onChanged: (_) => setState(() {}),
                       decoration: InputDecoration(
                         hintText: AppI18n.isArabic
                             ? 'اشرح المشكل باختصار، الاستعجال، والوقت المناسب...'
@@ -515,6 +523,32 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
                           icon: const Icon(Icons.add_a_photo_outlined),
                           label: const Text('Prendre une photo'),
                         ),
+                      ],
+                    ),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Text(
+                        '${_descController.text.trim().length}/1000',
+                        style: const TextStyle(fontSize: 11, color: AppColors.slate500),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildLabel(AppI18n.isArabic ? 'وقت التدخل المطلوب' : 'Quand souhaitez-vous l’intervention ?'),
+                    Slider(
+                      value: _urgencyLevel.toDouble(),
+                      min: 0,
+                      max: 3,
+                      divisions: 3,
+                      label: AppI18n.isArabic ? _urgencyLabelsAr[_urgencyLevel] : _urgencyLabels[_urgencyLevel],
+                      onChanged: (value) => setState(() => _urgencyLevel = value.round()),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        _urgencyCaption(0, AppI18n.isArabic ? 'مرن' : 'Flexible'),
+                        _urgencyCaption(1, AppI18n.isArabic ? 'هذا الأسبوع' : 'Cette semaine'),
+                        _urgencyCaption(2, AppI18n.isArabic ? 'خلال 48 ساعة' : 'Sous 48 h'),
+                        _urgencyCaption(3, AppI18n.isArabic ? 'مستعجل' : 'Urgent'),
                       ],
                     ),
                     if (_problemImages.isNotEmpty) ...[
@@ -984,14 +1018,20 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
       return;
     }
 
+    if (_descController.text.trim().length < 10) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Décrivez le problème en au moins 10 caractères pour aider l’artisan à préparer son devis.')),
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
     try {
       final uploadedUrls = <String>[];
-      var failedUploads = 0;
       for (final image in _problemImages) {
+        final rawName = image.name.isNotEmpty ? image.name : 'photo.jpg';
+        final filename = rawName.contains('.') ? rawName : '$rawName.jpg';
         try {
-          final rawName = image.name.isNotEmpty ? image.name : 'photo.jpg';
-          final filename = rawName.contains('.') ? rawName : '$rawName.jpg';
           final ext = filename.split('.').last.toLowerCase();
           final mimeType =
               (image.mimeType != null && image.mimeType!.startsWith('image/'))
@@ -1005,17 +1045,15 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
             mimeType: mimeType,
           );
           uploadedUrls.add(mediaUrl);
-        } catch (_) {
-          failedUploads++;
+        } catch (error) {
+          throw Exception('Échec du téléversement de $filename : $error');
         }
       }
 
       await ApiService.createRequest(
         providerId: widget.provider.id,
         title: title,
-        description: _descController.text.trim().isNotEmpty
-            ? _descController.text.trim()
-            : title,
+        description: _descController.text.trim(),
         serviceCategory: _selectedCategoryId,
         displacementMode: _displacementMode,
         casablancaDistrict: _district,
@@ -1032,15 +1070,11 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            failedUploads > 0
-                ? 'Demande envoyée ($failedUploads photo(s) non téléversée(s)).'
-                : (AppI18n.isArabic
+            AppI18n.isArabic
                       ? 'تم إرسال الطلب بنجاح!'
-                      : 'Demande envoyée ! L\'artisan va vous proposer un devis.'),
+                      : 'Demande envoyée ! L\'artisan va vous proposer un devis.',
           ),
-          backgroundColor: failedUploads > 0
-              ? Colors.orange
-              : AppColors.emerald,
+          backgroundColor: AppColors.emerald,
         ),
       );
       Navigator.pop(context);
@@ -1102,6 +1136,10 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   }
 
   Future<void> _pickProblemImage() async {
+    if (_problemImages.length >= 5) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Maximum 5 photos par demande.')));
+      return;
+    }
     try {
       final images = await _imagePicker.pickMultiImage(
         maxWidth: 1600,
@@ -1109,7 +1147,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
         imageQuality: 80,
       );
       if (!mounted || images.isEmpty) return;
-      setState(() => _problemImages.addAll(images));
+      setState(() => _problemImages.addAll(images.take(5 - _problemImages.length)));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1120,6 +1158,10 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
   }
 
   Future<void> _takeProblemPhoto() async {
+    if (_problemImages.length >= 5) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Maximum 5 photos par demande.')));
+      return;
+    }
     try {
       final image = await _imagePicker.pickImage(
         source: ImageSource.camera,
@@ -1140,6 +1182,21 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
       }
     }
   }
+
+  Widget _urgencyCaption(int index, String text) => Expanded(
+    child: GestureDetector(
+      onTap: () => setState(() => _urgencyLevel = index),
+      child: Text(
+        text,
+        textAlign: index == 0 ? TextAlign.start : index == 3 ? TextAlign.end : TextAlign.center,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: _urgencyLevel == index ? FontWeight.bold : FontWeight.normal,
+          color: _urgencyLevel == index ? AppColors.emerald : AppColors.slate500,
+        ),
+      ),
+    ),
+  );
 
   Widget _buildLabel(String text) {
     return Padding(

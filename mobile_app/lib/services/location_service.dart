@@ -3,12 +3,14 @@ import 'package:geolocator/geolocator.dart';
 class LocationResult {
   final double latitude;
   final double longitude;
+  final double accuracy;
   final bool isRealGps;
   final String? errorMessage;
 
   LocationResult({
     required this.latitude,
     required this.longitude,
+    required this.accuracy,
     required this.isRealGps,
     this.errorMessage,
   });
@@ -56,6 +58,7 @@ class LocationService {
       return LocationResult(
         latitude: pos.latitude,
         longitude: pos.longitude,
+        accuracy: pos.accuracy,
         isRealGps: true,
       );
     } catch (_) {

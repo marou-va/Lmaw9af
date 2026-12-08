@@ -37,6 +37,9 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
   final _audioRecorder = AudioRecorder();
   io.Socket? _socket;
   StreamSubscription<dynamic>? _positionSubscription;
+  Timer? _trackingPollTimer;
+  Future<void> _locationWriteQueue = Future<void>.value();
+  bool _isRefreshingTracking = false;
   List<LiveLocationModel> _liveLocations = [];
   final Set<String> _sharingUserIds = {};
   bool _isSharingLocation = false;
@@ -56,6 +59,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     latestQuote = widget.request.latestQuote;
     _loadDetail();
     _initSocket();
+    _trackingPollTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _refreshTrackingLocations(),
+    );
   }
 
   void _initSocket() {
@@ -74,90 +81,13 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     _socket?.on('quote_updated', (_) => _loadDetail());
     _socket?.on('quote_accepted', (_) => _loadDetail());
     _socket?.on('delay_declared', (_) => _loadDetail());
-    _socket?.on('location_snapshot', _handleLocationSnapshot);
-    _socket?.on('live_location_update', _handleLiveLocationUpdate);
-    _socket?.on('location_sharing_state', _handleSharingState);
-    _socket?.on('location_tracking_ended', (_) {
-      _positionSubscription?.cancel();
-      if (!mounted) return;
-      setState(() {
-        _isSharingLocation = false;
-        _sharingUserIds.clear();
-        _liveLocations.clear();
-      });
-    });
-    _socket?.on('location_error', (data) {
-      if (!mounted) return;
-      final message = data is Map ? data['message']?.toString() : null;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(message ?? 'Erreur du partage de localisation.'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    });
-  }
-
-  void _handleLocationSnapshot(dynamic data) {
-    if (data is! Map) return;
-    final rawLocations = data['locations'];
-    final rawSharingUsers = data['sharingUserIds'];
-    final locations = rawLocations is List
-        ? rawLocations
-              .whereType<Map>()
-              .map(
-                (item) =>
-                    LiveLocationModel.fromJson(Map<String, dynamic>.from(item)),
-              )
-              .toList()
-        : <LiveLocationModel>[];
-    if (!mounted) return;
-    setState(() {
-      _liveLocations = locations;
-      _sharingUserIds
-        ..clear()
-        ..addAll(
-          rawSharingUsers is List
-              ? rawSharingUsers.map((id) => id.toString())
-              : const [],
-        );
-      _isSharingLocation = _sharingUserIds.contains(ApiService.currentUser?.id);
-    });
-  }
-
-  void _handleLiveLocationUpdate(dynamic data) {
-    if (data is! Map) return;
-    final location = LiveLocationModel.fromJson(
-      Map<String, dynamic>.from(data),
-    );
-    if (!mounted) return;
-    setState(() {
-      _liveLocations.removeWhere((item) => item.userId == location.userId);
-      _liveLocations.add(location);
-    });
-  }
-
-  void _handleSharingState(dynamic data) {
-    if (data is! Map) return;
-    final userId = data['userId']?.toString();
-    if (userId == null) return;
-    final sharing = data['sharing'] == true;
-    if (!mounted) return;
-    setState(() {
-      if (sharing) {
-        _sharingUserIds.add(userId);
-      } else {
-        _sharingUserIds.remove(userId);
-        _liveLocations.removeWhere((location) => location.userId == userId);
-      }
-      if (userId == ApiService.currentUser?.id) _isSharingLocation = sharing;
-    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _socket?.emit('location_share_stop');
+    _trackingPollTimer?.cancel();
+    if (_isSharingLocation) unawaited(_stopLocationSharing());
     _positionSubscription?.cancel();
     _socket?.disconnect();
     _socket?.dispose();
@@ -186,6 +116,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
         clientName = detail.clientName;
         isLoading = false;
       });
+      unawaited(_refreshTrackingLocations());
       if (req.tripEstimate == null && provider != null) {
         try {
           final est = await ApiService.estimateTrip(
@@ -205,6 +136,49 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
       }
     } catch (e) {
       if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> _refreshTrackingLocations() async {
+    if (!mounted || _isRefreshingTracking) return;
+    final trackingActive = ['ACCEPTED', 'IN_PROGRESS'].contains(req.status);
+    if (!trackingActive) {
+      if (_isSharingLocation) unawaited(_stopLocationSharing());
+      return;
+    }
+    _isRefreshingTracking = true;
+    try {
+      final result = await ApiService.getRequestTrackingLocations(req.id);
+      if (!mounted) return;
+      final userId = ApiService.currentUser?.id;
+      final locations = [...result.locations];
+      final localPosition = userId == null
+          ? null
+          : _liveLocations.where((location) => location.userId == userId).firstOrNull;
+      if (
+        result.trackingAllowed &&
+        _isSharingLocation &&
+        localPosition != null
+      ) {
+        locations.removeWhere((location) => location.userId == userId);
+        locations.add(localPosition);
+      }
+
+      setState(() {
+        _liveLocations = locations;
+        _sharingUserIds
+          ..clear()
+          ..addAll(locations.map((location) => location.userId));
+        if (!result.trackingAllowed) _isSharingLocation = false;
+      });
+      if (!result.trackingAllowed) {
+        await _positionSubscription?.cancel();
+        _positionSubscription = null;
+      }
+    } catch (_) {
+      // A temporary Kafka/PostGIS delay should not interrupt an active GPS stream.
+    } finally {
+      _isRefreshingTracking = false;
     }
   }
 
@@ -252,23 +226,6 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     }
   }
 
-  Future<io.Socket?> _ensureSocketConnected() async {
-    var socket = _socket;
-    if (socket == null) {
-      _initSocket();
-      socket = _socket;
-    } else if (!socket.connected) {
-      socket.connect();
-    }
-    if (socket == null) return null;
-    if (socket.connected) return socket;
-    for (var i = 0; i < 10; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      if (socket.connected) return socket;
-    }
-    return socket.connected ? socket : null;
-  }
-
   Future<void> _startLocationSharing() async {
     try {
       await LocationService.ensureLocationPermission();
@@ -278,46 +235,43 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
       if (current == null) {
         throw StateError('Impossible de récupérer votre position GPS.');
       }
-      final socket = await _ensureSocketConnected();
-      if (socket == null) {
-        throw StateError(
-          'La connexion temps réel n’est pas disponible. Vérifiez que le serveur API est accessible.',
-        );
-      }
-
       final me = ApiService.currentUser;
-      if (me != null && mounted) {
-        setState(() {
-          _isSharingLocation = true;
-          _sharingUserIds.add(me.id);
-          _liveLocations.removeWhere((l) => l.userId == me.id);
-          _liveLocations.add(
-            LiveLocationModel(
-              userId: me.id,
-              role: me.role == UserRole.provider ? 'PROVIDER' : 'CLIENT',
-              latitude: current.latitude,
-              longitude: current.longitude,
-              updatedAt: DateTime.now().toIso8601String(),
-            ),
-          );
-        });
+      if (me == null || me.role != UserRole.provider) {
+        throw StateError('Seul l’artisan concerné peut partager sa position.');
       }
-
-      socket.emit('location_share_start', {
-        'latitude': current.latitude,
-        'longitude': current.longitude,
-      });
-      socket.emit('location_update', {
-        'latitude': current.latitude,
-        'longitude': current.longitude,
+      final capturedAt = DateTime.now();
+      await ApiService.publishTrackingLocation(
+        requestId: req.id,
+        eventType: 'provider_location_started',
+        latitude: current.latitude,
+        longitude: current.longitude,
+        accuracyMeters: current.accuracy,
+        capturedAt: capturedAt,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isSharingLocation = true;
+        _sharingUserIds.add(me.id);
+        _liveLocations.removeWhere((location) => location.userId == me.id);
+        _liveLocations.add(
+          LiveLocationModel(
+            userId: me.id,
+            role: 'PROVIDER',
+            latitude: current.latitude,
+            longitude: current.longitude,
+            updatedAt: capturedAt.toIso8601String(),
+          ),
+        );
       });
       await _positionSubscription?.cancel();
       _positionSubscription = LocationService.watchPosition().listen(
         (position) {
-          socket.emit('location_update', {
-            'latitude': position.latitude,
-            'longitude': position.longitude,
-          });
+          _queueTrackingLocation(
+            latitude: position.latitude,
+            longitude: position.longitude,
+            accuracyMeters: position.accuracy,
+            capturedAt: position.timestamp,
+          );
         },
         onError: (Object error) {
           if (!mounted) return;
@@ -341,10 +295,71 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
     }
   }
 
+  void _queueTrackingLocation({
+    required double latitude,
+    required double longitude,
+    required double accuracyMeters,
+    required DateTime capturedAt,
+  }) {
+    if (!mounted) return;
+    final me = ApiService.currentUser;
+    if (me == null) return;
+    setState(() {
+      _liveLocations.removeWhere((location) => location.userId == me.id);
+      _liveLocations.add(
+        LiveLocationModel(
+          userId: me.id,
+          role: 'PROVIDER',
+          latitude: latitude,
+          longitude: longitude,
+          updatedAt: capturedAt.toIso8601String(),
+        ),
+      );
+      _sharingUserIds.add(me.id);
+    });
+    _locationWriteQueue = _locationWriteQueue
+        .catchError((_) {})
+        .then((_) => ApiService.publishTrackingLocation(
+              requestId: req.id,
+              eventType: 'provider_location_update',
+              latitude: latitude,
+              longitude: longitude,
+              accuracyMeters: accuracyMeters,
+              capturedAt: capturedAt,
+            ))
+        .catchError((Object error) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Position non envoyée à Kafka : $error'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        });
+  }
+
   Future<void> _stopLocationSharing() async {
     await _positionSubscription?.cancel();
     _positionSubscription = null;
-    _socket?.emit('location_share_stop');
+    final me = ApiService.currentUser;
+    final lastPosition = me == null
+        ? null
+        : _liveLocations.where((location) => location.userId == me.id).firstOrNull;
+    Object? stopError;
+    if (me != null && lastPosition != null) {
+      try {
+        await _locationWriteQueue.catchError((_) {});
+        await ApiService.publishTrackingLocation(
+          requestId: req.id,
+          eventType: 'provider_location_stopped',
+          latitude: lastPosition.latitude,
+          longitude: lastPosition.longitude,
+          capturedAt: DateTime.now(),
+        );
+      } catch (error) {
+        stopError = error;
+      }
+    }
     if (mounted) {
       setState(() {
         _isSharingLocation = false;
@@ -353,6 +368,14 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
         );
         _sharingUserIds.remove(ApiService.currentUser?.id);
       });
+    }
+    if (stopError != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Arrêt du suivi non enregistré dans Kafka : $stopError'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
@@ -1540,6 +1563,24 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                                 ),
                                 const SizedBox(height: 8),
                                 Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: req.urgency == 'EMERGENCY' ? AppColors.amberBg : AppColors.emeraldBg,
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(req.urgency == 'EMERGENCY' ? Icons.priority_high : Icons.schedule, size: 16, color: req.urgency == 'EMERGENCY' ? AppColors.amberText : AppColors.emerald),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '${AppI18n.isArabic ? 'الموعد المطلوب' : 'Délai souhaité'} : ${AppI18n.translateUrgency(req.urgency)}',
+                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: req.urgency == 'EMERGENCY' ? AppColors.amberText : AppColors.emeraldText),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
                                     color: req.isClosed
@@ -1937,10 +1978,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen>
                             runSpacing: 8,
                             children: [
                               if (isProvider &&
-                                  ![
-                                    'CLOSED_BY_CLIENT',
-                                    'CANCELLED',
-                                  ].contains(req.status))
+                                  ['DRAFT_SENT', 'DISCUSSION', 'QUOTE_OFFERED'].contains(req.status))
                                 ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: AppColors.emerald,

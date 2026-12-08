@@ -44,7 +44,7 @@ Lmaw9af/
 │   ├── LIVRABLES_1_A_4.md    # Cadrage produit, personas, stories Gherkin, matrice MVP
 │   └── LIVRABLES_5_A_16.md   # Architecture, PostGIS, Kafka, API REST, CNDP
 │
-└── docker-compose.yml        # Stack complète (Postgres/PostGIS, Kafka, MinIO S3, Backend, Frontend)
+└── docker-compose.yml        # PostgreSQL/PostGIS, pgAdmin, backend; Kafka disponible via profil events
 ```
 
 ---
@@ -120,27 +120,26 @@ activation du débogage USB ; configurez alors l’adresse IP du PC comme pour l
 
 ### Limites du mode local
 
-Les données de démonstration sont conservées en mémoire et sont réinitialisées au redémarrage
-du backend. L’application peut démarrer sans Docker ; Kafka utilise alors son bus mémoire.
-Le port 5432 n’est pas utilisé par ce mode. Docker Compose est disponible pour les services
-d’infrastructure, mais le backend actuel utilise son stockage mémoire pour les données métier.
+Mode memoire : secours lorsque PostgreSQL est desactive. Pour la persistance locale, demarrez PostgreSQL/PostGIS et l?API avec `docker compose up -d postgres pgadmin backend`. Le port PostgreSQL sur l?hote est 5433 par defaut.
 
 ### Devis recommandés et suivi de déplacement
 
 - Dans le formulaire de devis artisan, laisser vides le prix de déplacement, la durée de trajet
   ou la durée d’intervention pour appliquer les recommandations. Le calcul part de la distance
   estimée et s’ajuste avec les devis acceptés comparables et les trajets réels déclarés.
-- Après l’acceptation, un message système apparaît dans la conversation et les deux participants
-  peuvent choisir **Partager ma position**. Le partage GPS est volontaire, limité à la demande
-  acceptée/en cours, visible uniquement aux participants authentifiés et arrêtable à tout moment.
-  Il fonctionne lorsque l’écran de demande reste ouvert (pas de suivi en arrière-plan).
+- Après l’acceptation, un message système apparaît dans la conversation et l’artisan peut choisir
+  **Partager ma position**. Le partage GPS est volontaire et limité à la demande acceptée/en cours.
+  Le mobile envoie les points par REST à l’API ; Kafka les transporte et Sedona les enrichit avant
+  leur insertion durable dans `app_provider_location_events` via PostGIS. La carte interroge la
+  dernière position par REST toutes les 5 secondes. Socket.IO reste utilisé pour le chat. Le suivi
+  fonctionne lorsque l’écran de demande reste ouvert (pas de suivi en arrière-plan).
 - L’artisan peut déclarer le coût et la durée réellement constatés avant de terminer son
   intervention en mode B ; en mode A, le client peut déclarer la durée à la clôture. Ce relevé
-  est facultatif. Les positions et historiques sont en mémoire : ils disparaissent au redémarrage
-  du backend.
+  est facultatif. Les positions du trajet sont conservées dans PostGIS avec leur horodatage ; les
+  coordonnées GPS et l’historique sont écrits par le flux Kafka/Sedona.
 - Les cartes utilisent les tuiles OpenStreetMap et affichent les positions partagées ainsi
-  que le tracé routier lorsqu’un moteur OSRM est configuré. Les permissions de localisation
-  doivent être autorisées sur l’appareil.
+  que le tracé routier lorsqu’un moteur OSRM est configuré. Kafka et le profil Docker `sedona`
+  doivent être actifs pour accepter et persister les positions GPS.
 - Pour obtenir une distance, une durée et un tracé sur les routes OSM, définissez
   `OSRM_BASE_URL` avec l’adresse d’un serveur OSRM privé (ex. `http://osrm:5000` depuis
   Docker, ou `http://localhost:5000` en lancement local). Sans ce réglage, l’API conserve
@@ -154,13 +153,13 @@ Le port hôte Docker est `5433` par défaut afin de ne pas entrer en conflit ave
 déjà installé sur `5432`. Depuis la racine du projet, démarrez uniquement la base :
 
 ```powershell
-docker compose up -d postgres
+docker compose up -d postgres pgadmin backend
 ```
 
 Dans pgAdmin, enregistrez un nouveau serveur avec :
 
-- **Host name/address :** `localhost`
-- **Port :** `5433`
+- **Host name/address :** `postgres` (pgAdmin conteneurisé) ou `localhost` (pgAdmin externe)
+- **Port :** `5432` (conteneurisé) ou `5433` (depuis l’hôte)
 - **Maintenance database :** `lmaw9af_db`
 - **Username / Password :** les valeurs `POSTGRES_USER` / `POSTGRES_PASSWORD` de
   `docker-compose.yml`
@@ -169,6 +168,4 @@ Développez ensuite **Databases → lmaw9af_db → Schemas → public → Tables
 initialise les tables PostGIS lors de la première création du volume. Pour utiliser un autre
 port hôte, définissez `$env:POSTGRES_PORT` avant `docker compose up -d postgres`.
 
-Cette base contient le schéma et les données de référence SQL, mais l’API de démonstration
-actuelle ne s’y connecte pas encore : ses comptes, demandes et devis restent en mémoire et
-ne seront donc pas visibles dans pgAdmin.
+L?API persiste comptes, artisans, demandes, photos, devis, messages, avis et journaux dans des tables relationnelles. Les emplacements sont des geometries PostGIS SRID 4326 avec index GiST. Les requetes spatiales, Kafka et Sedona sont documentes dans `docs/POSTGIS_KAFKA_SEDONA.md`; Cloudinary et pgAdmin sont decrits dans `docs/CONFIGURATION_STOCKAGE.md`.

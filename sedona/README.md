@@ -11,19 +11,19 @@ Ce module fournit le moteur de traitement géospatial distribué à grande éche
                                │   Application Client / Web     │
                                │   (Next.js / Flutter)          │
                                └──────────────┬─────────────────┘
-                                              │ REST API / WebSocket
+                                              │ REST API (GPS) / Socket.IO (chat)
                                               ▼
                                ┌────────────────────────────────┐
-                               │       Backend NestJS           │
+                               │       Backend Express         │
                                │    (api.controller.ts)         │
                                └──────────────┬─────────────────┘
-                                              │ Événements métiers
+                                              │ Événements métier + GPS
                                               ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
 │                               APACHE KAFKA CLUSTER                                     │
 │  Topics:                                                                               │
 │  - lmaw9af.requests.created           - lmaw9af.quotes.accepted                        │
-│  - lmaw9af.requests.closed            - lmaw9af.sedona.spatial_analysis (Sortie Sedona) │
+│  - lmaw9af.tracking.locations         - lmaw9af.sedona.spatial_analysis (Sortie Sedona) │
 └───────────────────────┬────────────────────────────────────────▲───────────────────────┘
                         │ Flux d'événements                      │ Résultats spatiaux
                         ▼                                        │ en streaming
@@ -35,7 +35,9 @@ Ce module fournit le moteur de traitement géospatial distribué à grande éche
 │     - ST_Point(lon, lat) & SRID 4326 (WGS84)                                          │
 │     - ST_Contains : Détection du quartier d'appartenance (16 polygones WKT)            │
 │     - KNN Spatial K=3 : Recherche des 3 artisans les plus proches                      │
-│     - Détection de Hotspots en micro-batch (fenêtres de 30s)                           │
+│     - Détection de hotspots sur les événements de demande                              │
+│     - Quartier GPS et distance au chantier pour les positions d'artisan                 │
+│     - Persistance idempotente de l'historique GPS dans PostGIS                          │
 │                                                                                        │
 │  2. Analyses Spatiales Batch (sedona_batch_analytics.py):                              │
 │     - ST_Contains : Vérification d'affectation prestataires-quartiers                  │
@@ -62,6 +64,7 @@ Ce module fournit le moteur de traitement géospatial distribué à grande éche
 | `ST_GeomFromText(wkt)` | Instanciation des 16 polygones de quartiers de Casablanca (~500m de rayon). | `config.py`, `sedona_batch_analytics.py` |
 | `ST_Contains(poly, pt)` | Détermination exacte du quartier d'une demande client sans géocodeur externe. | `sedona_streaming_job.py` |
 | `ST_Distance(p1, p2)` | Algorithme KNN pour trouver les K=3 prestataires les plus proches d'une demande. | `sedona_streaming_job.py` |
+| `ST_Transform` + `ST_Distance` | Distance métrique entre chaque position GPS de l'artisan et le lieu d'intervention. | `sedona_streaming_job.py` |
 | `ST_DistanceSphere(p1, p2)` | Calcul métrique précis de la matrice 16×16 de distances inter-quartiers. | `sedona_batch_analytics.py` |
 | `ST_Buffer(geom, radius)` | Génération de zones d'influence et de polygones de service autour des chantiers. | `sedona_batch_analytics.py` |
 | `ST_ConvexHull(geoms)` | Enveloppe convexe de la zone de chantiers couverte par chaque artisan. | `sedona_batch_analytics.py` |
@@ -84,10 +87,10 @@ Ce module fournit le moteur de traitement géospatial distribué à grande éche
 
 ### 1. Via Docker Compose (Recommandé)
 
-Le service est automatiquement orchestré avec Spark Master et Worker :
+Kafka, Spark, Sedona, l'API et PostGIS sont automatiquement orchestrés :
 
 ```bash
-docker compose up -d spark-master spark-worker sedona-analytics
+docker compose --profile sedona up -d --build
 ```
 
 ### 2. Exécution Locale Manuelle (Développement)
@@ -105,12 +108,8 @@ python sedona_batch_analytics.py
 
 ---
 
-## 📡 Endpoints REST Backend dédiés à Sedona
+## Résultats et requêtes
 
-Le backend expose 5 endpoints pour consommer directement les résultats des calculs Sedona :
+Les résultats streaming et événements de demande sont écrits dans `sedona_spatial_results`, `sedona_demand_heatmap` et `sedona_hotspots`. L'historique des trajets est dans `app_provider_location_events` ; chaque événement contient une géométrie WGS84, le quartier Sedona détecté et la distance au lieu d'intervention. L'API expose la dernière position aux participants avec `GET /api/v1/requests/:id/locations/latest`. Les requêtes PostGIS destinées à l'application et à pgAdmin se trouvent dans `../backend/database/spatial_queries.sql`.
 
-1. `GET /api/v1/sedona/status` : État opérationnel du moteur Sedona, versions Spark/Sedona et topics Kafka surveillés.
-2. `GET /api/v1/sedona/demand-heatmap` : GeoJSON FeatureCollection avec intensité de demande et détection de points chauds.
-3. `GET /api/v1/sedona/travel-matrix` : Matrice 16×16 des distances géodésiques inter-quartiers.
-4. `GET /api/v1/sedona/provider-clusters` : Pôles d'artisans regroupés par algorithme DBSCAN (rayon ε = 2 km).
-5. `GET /api/v1/sedona/knn-analysis` : Simulation de requête KNN spatiale exécutée avec l'opérateur de proximité.
+Pour les commandes Compose à jour, les prérequis et le flux Kafka → Sedona → PostGIS, voir `../docs/POSTGIS_KAFKA_SEDONA.md`.

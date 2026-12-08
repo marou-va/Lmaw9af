@@ -77,6 +77,7 @@ export interface PortfolioItem {
 }
 
 export type DisplacementMode = 'MODE_A_CLIENT_MOVES' | 'MODE_B_PROVIDER_MOVES' | 'NO_TRAVEL';
+export type RequestUrgency = 'FLEXIBLE' | 'THIS_WEEK' | 'WITHIN_48H' | 'EMERGENCY';
 
 export type RequestStatus = 
   | 'DRAFT_SENT'
@@ -105,6 +106,7 @@ export interface ServiceRequest {
   description: string;
   materialsNeeded?: string;
   photos: string[];
+  urgency?: RequestUrgency;
   displacementMode: DisplacementMode;
   casablancaDistrict: string;
   incidentAddress?: string; // Address/label of the chosen intervention point

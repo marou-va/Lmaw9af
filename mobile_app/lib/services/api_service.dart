@@ -20,9 +20,14 @@ class AuthSession {
 class ApiService {
   static const String _tokenKey = 'lmaw9af_jwt_token';
   static const String _serverUrlKey = 'lmaw9af_server_url';
+  static const String _configuredServerOrigin =
+      String.fromEnvironment('API_SERVER_ORIGIN');
 
   // Par défaut : localhost sur Web/Desktop, IP Wi-Fi locale sur mobile réel
   static String get defaultServerOrigin {
+    if (_configuredServerOrigin.isNotEmpty) {
+      return _configuredServerOrigin.replaceAll(RegExp(r'/+$'), '');
+    }
     if (kIsWeb ||
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS ||
@@ -32,7 +37,7 @@ class ApiService {
     if (defaultTargetPlatform == TargetPlatform.android) {
       return 'http://10.0.2.2:4000';
     }
-    return 'http://192.168.1.154:4000';
+    return 'http://192.168.0.107:4000';
   }
 
   static String serverOrigin = defaultServerOrigin;
@@ -102,10 +107,15 @@ class ApiService {
   static Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final savedUrl = prefs.getString(_serverUrlKey);
-    if (savedUrl != null && savedUrl.isNotEmpty) {
+    if (_configuredServerOrigin.isNotEmpty) {
+      serverOrigin = defaultServerOrigin;
+      await prefs.setString(_serverUrlKey, serverOrigin);
+    } else if (savedUrl != null && savedUrl.isNotEmpty) {
       final wasOldAndroidDefault =
           defaultTargetPlatform == TargetPlatform.android &&
-          savedUrl == 'http://192.168.11.111:4000';
+          (savedUrl == 'http://192.168.11.111:4000' ||
+              savedUrl == 'http://192.168.1.154:4000' ||
+              savedUrl == 'http://192.168.1.35:4000');
       if (wasOldAndroidDefault) {
         serverOrigin = defaultServerOrigin;
         await prefs.setString(_serverUrlKey, serverOrigin);
@@ -369,6 +379,7 @@ class ApiService {
     required double userLon,
     int k = 5,
     String? trade,
+    String? district,
   }) async {
     final params = <String, String>{
       'userLat': userLat.toString(),
@@ -376,6 +387,7 @@ class ApiService {
       'k': k.toString(),
     };
     if (trade != null && trade.isNotEmpty) params['trade'] = trade;
+    if (district != null && district.isNotEmpty) params['district'] = district;
 
     final uri = Uri.parse(
       '$apiBaseUrl/providers/knn',
@@ -471,6 +483,77 @@ class ApiService {
       final data = jsonDecode(response.body);
       throw Exception(data is Map ? data['error'] ?? 'Position artisan non enregistrée.' : 'Position artisan non enregistrée.');
     }
+  }
+
+  static Future<void> publishTrackingLocation({
+    required String requestId,
+    required String eventType,
+    required double latitude,
+    required double longitude,
+    double? accuracyMeters,
+    DateTime? capturedAt,
+  }) async {
+    final captured = capturedAt ?? DateTime.now();
+    final eventId = '${currentUser?.id ?? 'provider'}_${captured.microsecondsSinceEpoch}';
+    final response = await http
+        .post(
+          Uri.parse('$apiBaseUrl/requests/$requestId/locations'),
+          headers: _headers,
+          body: jsonEncode({
+            'eventId': eventId,
+            'eventType': eventType,
+            'latitude': latitude,
+            'longitude': longitude,
+            if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
+            'capturedAt': captured.toUtc().toIso8601String(),
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode != 202) {
+      dynamic data;
+      try {
+        data = jsonDecode(response.body);
+      } catch (_) {
+        data = null;
+      }
+      throw Exception(
+        data is Map
+            ? data['error']?.toString() ?? 'Position GPS non enregistrée.'
+            : 'Position GPS non enregistrée.',
+      );
+    }
+  }
+
+  static Future<({bool trackingAllowed, List<LiveLocationModel> locations})>
+  getRequestTrackingLocations(String requestId) async {
+    final response = await http
+        .get(
+          Uri.parse('$apiBaseUrl/requests/$requestId/locations/latest'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200) {
+      throw Exception(
+        data is Map
+            ? data['error']?.toString() ?? 'Positions GPS indisponibles.'
+            : 'Positions GPS indisponibles.',
+      );
+    }
+    final locations = data['locations'] is List
+        ? (data['locations'] as List<dynamic>)
+              .whereType<Map>()
+              .map(
+                (item) => LiveLocationModel.fromJson(
+                  Map<String, dynamic>.from(item),
+                ),
+              )
+              .toList()
+        : <LiveLocationModel>[];
+    return (
+      trackingAllowed: data['trackingAllowed'] == true,
+      locations: locations,
+    );
   }
 
   // ---------------------------------------------------------------------------

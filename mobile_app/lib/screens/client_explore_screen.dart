@@ -18,6 +18,10 @@ class ClientExploreScreen extends StatefulWidget {
 class _ClientExploreScreenState extends State<ClientExploreScreen> {
   List<ProviderProfileModel> providers = [];
   List<ProviderProfileModel> knnNearestProviders = [];
+  List<ServiceCategoryModel> _categories = [];
+  List<CasablancaDistrictModel> _districts = [];
+  String? _selectedTrade;
+  String? _selectedDistrict;
 
   String? _searchedAddress;
   bool isGpsActive = true;
@@ -27,6 +31,9 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
 
   ProviderProfileModel? selectedProvider;
   bool isLoading = true;
+  bool _hasLoadedData = false;
+  bool _isRefreshing = false;
+  int _loadGeneration = 0;
   String? errorMsg;
 
   @override
@@ -52,18 +59,40 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
       }
     }
 
+    await _loadFilterOptions();
     await _loadData();
   }
 
+  Future<void> _loadFilterOptions() async {
+    if (_categories.isNotEmpty && _districts.isNotEmpty) return;
+    try {
+      final categoriesFuture = ApiService.getCategories();
+      final districtsFuture = ApiService.getDistricts();
+      final categories = await categoriesFuture;
+      final districts = await districtsFuture;
+      if (!mounted) return;
+      setState(() {
+        _categories = categories;
+        _districts = districts;
+      });
+    } catch (_) {
+      // Keep exploration available if the filter reference data is unavailable.
+    }
+  }
+
   Future<void> _loadData() async {
+    final generation = ++_loadGeneration;
     setState(() {
-      isLoading = true;
+      isLoading = !_hasLoadedData;
+      _isRefreshing = _hasLoadedData;
       errorMsg = null;
     });
 
     try {
       final results = await Future.wait([
         ApiService.searchProviders(
+          trade: _selectedTrade,
+          district: _selectedDistrict,
           userLat: isGpsActive || _searchedAddress != null ? currentLat : null,
           userLon: isGpsActive || _searchedAddress != null ? currentLon : null,
         ),
@@ -71,22 +100,186 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
           userLat: currentLat,
           userLon: currentLon,
           k: 5,
+          trade: _selectedTrade,
+          district: _selectedDistrict,
         ),
       ]);
 
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         providers = results[0] as List<ProviderProfileModel>;
         knnNearestProviders = results[1] as List<ProviderProfileModel>;
         isLoading = false;
+        _isRefreshing = false;
+        _hasLoadedData = true;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         errorMsg = e.toString().replaceFirst('Exception: ', '');
         isLoading = false;
+        _isRefreshing = false;
       });
     }
+  }
+
+  Widget _buildExplorerFilters() {
+    final hasFilters = _selectedTrade != null || _selectedDistrict != null;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.slate200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.tune, color: AppColors.emerald, size: 18),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  AppI18n.exploreFilters,
+                  style: const TextStyle(
+                    color: AppColors.slate800,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              if (_isRefreshing) ...[
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.emerald,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              if (hasFilters)
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _selectedTrade = null;
+                      _selectedDistrict = null;
+                    });
+                    _loadData();
+                  },
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: Text(AppI18n.clearFilters),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  value: _selectedTrade ?? '',
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: AppI18n.tradeFilterLabel,
+                    prefixIcon: const Icon(Icons.handyman_outlined, size: 18),
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  items: [
+                    DropdownMenuItem<String>(
+                      value: '',
+                      child: Text(
+                        AppI18n.allCategories,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ..._categories.map(
+                      (category) => DropdownMenuItem<String>(
+                        value: category.nameFr,
+                        child: Text(
+                          AppI18n.isArabic ? category.nameAr : category.nameFr,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    setState(() {
+                      _selectedTrade = value == null || value.isEmpty
+                          ? null
+                          : value;
+                    });
+                    _loadData();
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  value: _selectedDistrict ?? '',
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: AppI18n.districtFilterLabel,
+                    prefixIcon: const Icon(Icons.location_city, size: 18),
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  items: [
+                    DropdownMenuItem<String>(
+                      value: '',
+                      child: Text(
+                        AppI18n.allDistricts,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ..._districts.map(
+                      (district) => DropdownMenuItem<String>(
+                        value: district.nameFr,
+                        child: Text(
+                          AppI18n.isArabic
+                              ? district.nameAr
+                              : district.nameFr,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    setState(() {
+                      _selectedDistrict = value == null || value.isEmpty
+                          ? null
+                          : value;
+                    });
+                    _loadData();
+                  },
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -289,6 +482,9 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                       ),
                       const SizedBox(height: 12),
 
+                      _buildExplorerFilters(),
+                      const SizedBox(height: 12),
+
                       // Carte Interactive Casablanca avec position actuelle
                       CasablancaMapView(
                         height: 420,
@@ -428,7 +624,7 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                                               ),
                                             ),
                                             Text(
-                                              '${kp.casablancaDistrict} • ${kp.distanceKm ?? '?'} km',
+                                              '${kp.casablancaDistrict} • ${kp.distanceKm?.toStringAsFixed(2) ?? '?'} km',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
@@ -586,7 +782,7 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
                           if (p.distanceKm != null) ...[
                             const SizedBox(width: 4),
                             Text(
-                              '• ${p.distanceKm} km',
+                              '• ${p.distanceKm!.toStringAsFixed(2)} km',
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12,

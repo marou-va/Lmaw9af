@@ -63,6 +63,12 @@ class AppI18n {
       isArabic ? 'جميع أحياء الدار البيضاء' : 'Tous les quartiers';
   static String get allCategories =>
       isArabic ? 'جميع الحرف' : 'Tous les métiers';
+  static String get tradeFilterLabel => isArabic ? 'المهنة' : 'Métier';
+  static String get districtFilterLabel => isArabic ? 'الحي' : 'Quartier';
+  static String get exploreFilters =>
+      isArabic ? 'تصفية الحرفيين' : 'Filtrer les artisans';
+  static String get clearFilters =>
+      isArabic ? 'مسح' : 'Effacer';
   static String get gpsActiveLabel =>
       isArabic ? 'موقعي الحالي (GPS)' : 'Ma position actuelle (GPS)';
   static String get gpsOffLabel =>
@@ -251,6 +257,22 @@ class AppI18n {
   static String get writeMessageHint =>
       isArabic ? 'اكتب رسالتك هنا...' : 'Écrire un message...';
 
+  static String translateUrgency(String urgency) {
+    if (isArabic) {
+      switch (urgency) {
+        case 'FLEXIBLE': return 'موعد مرن';
+        case 'WITHIN_48H': return 'خلال 48 ساعة';
+        case 'EMERGENCY': return 'عاجل';
+        default: return 'هذا الأسبوع';
+      }
+    }
+    switch (urgency) {
+      case 'FLEXIBLE': return 'Flexible';
+      case 'WITHIN_48H': return 'Sous 48 h';
+      case 'EMERGENCY': return 'Urgent';
+      default: return 'Cette semaine';
+    }
+  }
   static String translateStatus(String status) {
     if (!isArabic) {
       switch (status) {

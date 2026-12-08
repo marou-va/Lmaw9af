@@ -9,6 +9,7 @@ import json
 import os
 import logging
 from datetime import datetime
+import psycopg2
 
 from pyspark.sql import SparkSession, DataFrame
 from pyspark.sql import functions as F
@@ -22,6 +23,7 @@ from sedona.spark import SedonaContext
 from config import (
     SPARK_MASTER_URL, SPARK_APP_NAME, KAFKA_BROKERS,
     KAFKA_TOPICS_INPUT, KAFKA_TOPIC_SPATIAL_ANALYSIS,
+    DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD,
     JDBC_URL, JDBC_PROPERTIES,
     STREAMING_TRIGGER_INTERVAL, STREAMING_CHECKPOINT_DIR,
     KNN_K, HOTSPOT_THRESHOLD, BUFFER_RADIUS_DEGREES,
@@ -41,6 +43,7 @@ logger = logging.getLogger("LMAW9AF-Sedona-Streaming")
 # =============================================================================
 # Schéma commun pour les événements de demande de prestation
 REQUEST_EVENT_SCHEMA = StructType([
+    StructField("event_id", StringType(), True),
     StructField("event_type", StringType(), False),
     StructField("request_id", StringType(), False),
     StructField("client_id", StringType(), True),
@@ -49,6 +52,11 @@ REQUEST_EVENT_SCHEMA = StructType([
     StructField("district_id", StringType(), True),
     StructField("latitude", DoubleType(), True),
     StructField("longitude", DoubleType(), True),
+    StructField("request_latitude", DoubleType(), True),
+    StructField("request_longitude", DoubleType(), True),
+    StructField("accuracy_m", DoubleType(), True),
+    StructField("captured_at", StringType(), True),
+    StructField("received_at", StringType(), True),
     StructField("status", StringType(), True),
     StructField("timestamp", StringType(), True),
 ])
@@ -99,10 +107,13 @@ def register_district_polygons(spark: SparkSession) -> None:
     """
     logger.info("Enregistrement des 16 polygones de quartiers de Casablanca...")
 
-    districts = get_district_centroids_list()
-
-    # Création du DataFrame Spark à partir des données de configuration
-    districts_df = spark.createDataFrame(districts)
+    districts_query = """
+    (SELECT id AS district_id,name_fr,name_ar,zone,
+            ST_X(centroid_geom) AS longitude,ST_Y(centroid_geom) AS latitude,
+            ST_AsText(service_area_geom) AS polygon_wkt
+     FROM app_districts WHERE is_active=TRUE) AS districts_subquery
+    """
+    districts_df = spark.read.jdbc(url=JDBC_URL,table=districts_query,properties=JDBC_PROPERTIES)
 
     # Ajout de la colonne géométrique Sedona à partir du WKT
     districts_df = districts_df.withColumn(
@@ -134,14 +145,14 @@ def load_providers_from_db(spark: SparkSession) -> DataFrame:
     (SELECT
         p.id AS provider_id,
         p.public_name,
-        p.casablanca_district_id AS district_id,
+        p.district_id,
         p.average_rating,
         p.reviews_count,
         p.indicative_hourly_rate,
         p.is_available,
-        ST_X(p.location_coords) AS longitude,
-        ST_Y(p.location_coords) AS latitude
-    FROM provider_profiles p
+        ST_X(p.location_geom) AS longitude,
+        ST_Y(p.location_geom) AS latitude
+    FROM app_providers p
     WHERE p.verification_status = 'APPROVED'
       AND p.is_available = TRUE
     ) AS providers_subquery
@@ -181,7 +192,7 @@ def create_kafka_stream(spark: SparkSession) -> DataFrame:
         .format("kafka")
         .option("kafka.bootstrap.servers", KAFKA_BROKERS)
         .option("subscribe", ",".join(KAFKA_TOPICS_INPUT))
-        .option("startingOffsets", "latest")
+        .option("startingOffsets", "earliest")
         .option("failOnDataLoss", "false")
         .load()
     )
@@ -195,6 +206,7 @@ def create_kafka_stream(spark: SparkSession) -> DataFrame:
             F.col("topic"),
             F.col("kafka_timestamp"),
             F.col("event.event_type").alias("event_type"),
+            F.col("event.event_id").alias("event_id"),
             F.col("event.request_id").alias("request_id"),
             F.col("event.client_id").alias("client_id"),
             F.col("event.provider_id").alias("provider_id"),
@@ -202,6 +214,11 @@ def create_kafka_stream(spark: SparkSession) -> DataFrame:
             F.col("event.district_id").alias("district_id"),
             F.col("event.latitude").alias("latitude"),
             F.col("event.longitude").alias("longitude"),
+            F.col("event.request_latitude").alias("request_latitude"),
+            F.col("event.request_longitude").alias("request_longitude"),
+            F.col("event.accuracy_m").alias("accuracy_m"),
+            F.col("event.captured_at").alias("captured_at"),
+            F.col("event.received_at").alias("received_at"),
             F.col("event.status").alias("status"),
             F.col("event.timestamp").alias("event_timestamp"),
         )
@@ -213,6 +230,83 @@ def create_kafka_stream(spark: SparkSession) -> DataFrame:
 
     logger.info("  → Flux Kafka connecté et schéma appliqué.")
     return parsed_stream
+
+
+def persist_provider_location_batch(location_df: DataFrame, batch_id: int) -> None:
+    """Spatially enrich GPS events and persist an idempotent PostGIS history."""
+    if location_df.isEmpty():
+        return
+
+    location_df.createOrReplaceTempView("provider_location_batch")
+    enriched = location_df.sparkSession.sql("""
+        SELECT
+            l.event_id,
+            l.request_id,
+            l.provider_id,
+            l.event_type,
+            l.latitude,
+            l.longitude,
+            d.district_id,
+            l.accuracy_m,
+            CASE
+              WHEN l.request_latitude IS NULL OR l.request_longitude IS NULL THEN NULL
+              ELSE ST_Distance(
+                ST_Transform(l.request_point, 'EPSG:4326', 'EPSG:32629'),
+                ST_Transform(
+                  ST_Point(l.request_longitude, l.request_latitude),
+                  'EPSG:4326', 'EPSG:32629'
+                )
+              )
+            END AS distance_to_request_m,
+            to_timestamp(l.captured_at) AS captured_at,
+            to_timestamp(l.received_at) AS received_at
+        FROM provider_location_batch l
+        LEFT JOIN casablanca_districts_sedona d
+          ON ST_Contains(d.polygon_geom, l.request_point)
+    """)
+
+    staged = enriched.withColumn("batch_id", F.lit(batch_id).cast("long"))
+    staged.write.jdbc(
+        url=JDBC_URL,
+        table="sedona_provider_location_staging",
+        mode="append",
+        properties=JDBC_PROPERTIES,
+    )
+
+    # Spark checkpoints provide at-least-once delivery. The event_id primary
+    # key makes replays harmless when a micro-batch is retried.
+    connection = psycopg2.connect(
+        host=DB_HOST,
+        port=int(DB_PORT),
+        dbname=DB_NAME,
+        user=DB_USER,
+        password=DB_PASSWORD,
+    )
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    INSERT INTO app_provider_location_events(
+                      event_id,request_id,provider_id,event_type,location_geom,
+                      district_id,accuracy_m,distance_to_request_m,captured_at,received_at
+                    )
+                    SELECT event_id,request_id,provider_id,event_type,
+                           ST_SetSRID(ST_MakePoint(longitude,latitude),4326),
+                           district_id,accuracy_m,distance_to_request_m,captured_at,received_at
+                    FROM (
+                      SELECT DISTINCT ON (event_id) *
+                      FROM sedona_provider_location_staging
+                      WHERE batch_id=%s
+                      ORDER BY event_id,received_at DESC
+                    ) batch_events
+                    ON CONFLICT(event_id) DO NOTHING
+                """, (batch_id,))
+                cursor.execute(
+                    "DELETE FROM sedona_provider_location_staging WHERE batch_id=%s",
+                    (batch_id,),
+                )
+    finally:
+        connection.close()
 
 
 def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
@@ -230,6 +324,13 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
     logger.info(f"=== Traitement du micro-batch #{batch_id} ({batch_df.count()} événements) ===")
 
     spark = batch_df.sparkSession
+
+    tracking_batch = batch_df.filter(F.col("topic") == "lmaw9af.tracking.locations")
+    persist_provider_location_batch(tracking_batch, batch_id)
+    batch_df = batch_df.filter(F.col("topic") != "lmaw9af.tracking.locations")
+    if batch_df.isEmpty():
+        logger.info(f"=== Micro-batch GPS #{batch_id} persisté dans PostGIS ===")
+        return
 
     # Enregistrer le batch en vue temporaire pour les requêtes SQL Sedona
     batch_df.createOrReplaceTempView("current_batch")
@@ -385,12 +486,12 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
             .write
             .jdbc(
                 url=JDBC_URL,
-                table="sedona_hotspot_analysis",
+                table="sedona_hotspot_events",
                 mode="append",
                 properties=JDBC_PROPERTIES,
             )
         )
-        logger.info("    → Hotspots écrits dans PostgreSQL (table: sedona_hotspot_analysis)")
+        logger.info("    → Hotspots écrits dans le staging PostGIS via JDBC")
     except Exception as e:
         logger.error(f"    ✗ Erreur d'écriture PostgreSQL hotspots : {e}")
 
@@ -398,6 +499,7 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
     try:
         heatmap_df = spark.sql("""
             SELECT
+                b.request_id,
                 b.latitude,
                 b.longitude,
                 b.matched_district_id,
@@ -414,12 +516,12 @@ def process_micro_batch(batch_df: DataFrame, batch_id: int) -> None:
             heatmap_df.write
             .jdbc(
                 url=JDBC_URL,
-                table="sedona_demand_heatmap",
+                table="sedona_demand_events",
                 mode="append",
                 properties=JDBC_PROPERTIES,
             )
         )
-        logger.info("    → Données heatmap écrites dans PostgreSQL (table: sedona_demand_heatmap)")
+        logger.info("    → Événements heatmap convertis en geometry PostGIS par trigger")
     except Exception as e:
         logger.error(f"    ✗ Erreur d'écriture PostgreSQL heatmap : {e}")
 

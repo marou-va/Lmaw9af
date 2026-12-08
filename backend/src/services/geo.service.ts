@@ -73,7 +73,16 @@ export class GeoService {
   }
 
   static getDistrictById(id: string): CasablancaDistrict | undefined {
-    return CASABLANCA_DISTRICTS.find(d => d.id === id || d.nameFr.toLowerCase() === id.toLowerCase());
+    const normalize = (value: string) => value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s*\([^)]*\)/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const key = normalize(id);
+    return CASABLANCA_DISTRICTS.find(d => normalize(d.id) === key || normalize(d.nameFr) === key);
   }
 
   private static deg2rad(deg: number): number {
